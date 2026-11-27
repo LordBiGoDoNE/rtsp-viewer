@@ -98,13 +98,16 @@ fabricante, ela é digitada de novo.
   `text-muted`: "Motivo: <mensagem>" (por exemplo "Motivo: A câmera não
   respondeu: tempo esgotado");
 - um botão por fabricante, nesta ordem: "TP-Link Tapo", "Hikvision", "Dahua /
-  Intelbras / Amcrest", "Reolink", "Uniview", "Axis";
+  Intelbras / Amcrest", "Reolink", "Uniview", "Axis", "Yoosee";
+- abaixo dos botões, em `font.size-small` e `text-muted`: "Na Yoosee, use o
+  usuário admin e a senha do dispositivo, definida no app Yoosee.";
 - botão "Cancelar", que volta ao formulário (Esc faz o mesmo).
 
 Escolher um fabricante grava a câmera com os caminhos dele na porta 554 (ou na
 porta digitada no endereço), por exemplo Hikvision:
 `rtsp://<IP>:554/Streaming/Channels/101` e secundário
-`rtsp://<IP>:554/Streaming/Channels/102`, e volta à lista.
+`rtsp://<IP>:554/Streaming/Channels/102`, ou Yoosee: `rtsp://<IP>:554/onvif1` e
+secundário `rtsp://<IP>:554/onvif2`, e volta à lista.
 
 ## 3. Visualização
 
@@ -163,6 +166,8 @@ Dicas de "Nenhuma câmera encontrada", uma por linha:
 - "Confira se:"
 - "• o ONVIF está ativo na câmera (na Tapo, crie a \"Conta da câmera\" no app
   Tapo);"
+- "• na Yoosee, você usa o usuário admin e a senha do dispositivo, definida no
+  app Yoosee;"
 - "• o computador e a câmera estão na mesma rede;"
 - "• o Firewall do Windows permite o rtsp-viewer na rede privada."
 
@@ -208,6 +213,8 @@ da spec `app-android`). Tudo o que não aparece aqui segue as seções acima.
   - "Confira se:"
   - "• o ONVIF está ativo na câmera (na Tapo, crie a \"Conta da câmera\" no app
     Tapo);"
+  - "• na Yoosee, você usa o usuário admin e a senha do dispositivo, definida
+    no app Yoosee;"
   - "• o celular está conectado ao Wi-Fi da mesma rede da câmera."
 - **Sobre:** "rtsp-viewer <versão>", "Client leve para câmeras RTSP." e, no
   lugar do componente do Slint (que o Android não usa), o título "Licenças de

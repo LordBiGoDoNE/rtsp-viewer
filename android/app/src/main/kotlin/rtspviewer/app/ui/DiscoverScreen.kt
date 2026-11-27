@@ -59,6 +59,7 @@ internal fun DiscoverScreen(discover: DiscoverState, vm: AppViewModel) {
 internal val DISCOVERY_HINTS = listOf(
     "Confira se:",
     "• o ONVIF está ativo na câmera (na Tapo, crie a \"Conta da câmera\" no app Tapo);",
+    "• na Yoosee, você usa o usuário admin e a senha do dispositivo, definida no app Yoosee;",
     "• o celular está conectado ao Wi-Fi da mesma rede da câmera.",
 )
 

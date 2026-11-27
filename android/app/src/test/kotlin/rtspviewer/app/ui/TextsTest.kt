@@ -75,6 +75,11 @@ class TextsTest {
     @Test
     fun dicasELicencasDoAndroid() {
         assertEquals("• o celular está conectado ao Wi-Fi da mesma rede da câmera.", DISCOVERY_HINTS.last())
+        assertEquals(
+            "• na Yoosee, você usa o usuário admin e a senha do dispositivo, definida no app Yoosee;",
+            DISCOVERY_HINTS[2],
+        )
+        assertEquals("Na Yoosee, use o usuário admin e a senha do dispositivo, definida no app Yoosee.", YOOSEE_HINT)
         assertEquals(false, DISCOVERY_HINTS.any { "Firewall" in it }, "sem a dica do firewall do Windows")
         assertEquals(false, THIRD_PARTY_LICENSES.any { "Slint" in it })
         assertEquals(4, THIRD_PARTY_LICENSES.count { it.endsWith("Apache-2.0") })

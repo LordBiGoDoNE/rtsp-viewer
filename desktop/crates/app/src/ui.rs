@@ -1867,7 +1867,8 @@ mod tests {
                 "Dahua / Intelbras / Amcrest",
                 "Reolink",
                 "Uniview",
-                "Axis"
+                "Axis",
+                "Yoosee"
             ]
         );
         assert_eq!(h.w.get_cameras().row_count(), 0);
@@ -1885,6 +1886,24 @@ mod tests {
             Some("rtsp://192.168.1.164:554/Streaming/Channels/102")
         );
         assert_eq!(camera.name().as_str(), "Câmera 192.168.1.164");
+    }
+
+    #[test]
+    fn sem_onvif_escolher_yoosee_monta_onvif1_e_onvif2() {
+        let h = harness(Box::new(MemoryCredentialStore::default()));
+        h.resolver.returns(Err(ResolveError::NotOnvif));
+        save_new(&h, "", "192.168.1.80", "admin", "x");
+        h.finish(0);
+        assert_eq!(h.w.get_form_state(), FormState::ChooseVendor);
+        h.w.invoke_choose_vendor(6);
+        assert_eq!(h.w.get_page(), Page::List);
+        let catalog = h.catalog();
+        let camera = &catalog.cameras()[0];
+        assert_eq!(camera.url().to_string(), "rtsp://192.168.1.80:554/onvif1");
+        assert_eq!(
+            camera.substream().map(|s| s.to_string()).as_deref(),
+            Some("rtsp://192.168.1.80:554/onvif2")
+        );
     }
 
     #[test]
