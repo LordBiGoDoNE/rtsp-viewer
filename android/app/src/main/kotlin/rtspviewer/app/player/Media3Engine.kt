@@ -2,7 +2,11 @@ package rtspviewer.app.player
 
 import android.content.Context
 import android.media.MediaCodecList
+import android.net.TrafficStats
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
 import android.view.Surface
 import android.view.SurfaceView
 import androidx.annotation.OptIn
@@ -10,6 +14,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderReuseEvaluation
@@ -22,14 +27,24 @@ import rtspviewer.core.application.StreamError
 import rtspviewer.core.domain.ConnectionUrl
 
 /**
- * Motor de vídeo com Media3/ExoPlayer (design D3): RTSP sobre TCP, buffers
- * pequenos para baixa latência, `MediaCodec` por hardware com fallback para
- * software e vídeo direto numa `SurfaceView`. Usar só na thread principal.
+ * Motor de vídeo com Media3/ExoPlayer (design D3): RTSP com RTP por TCP ou,
+ * na reserva, por UDP (design D4 da `compat-yoosee`), buffers pequenos para
+ * baixa latência, `MediaCodec` por hardware com fallback para software e
+ * vídeo direto numa `SurfaceView`. Usar só na thread principal.
+ *
+ * [rxBytes] conta os bytes recebidos pelo app (padrão: `TrafficStats` do
+ * próprio UID). Serve para saber se chegam dados depois da conexão, nos dois
+ * transportes, mesmo antes do primeiro quadro-chave: o Media3 descarta as
+ * amostras até ele, então o buffer não serve de sinal com GOP longo.
  */
 @OptIn(UnstableApi::class)
-class Media3Engine(private val context: Context) : VideoEngine {
+class Media3Engine(
+    private val context: Context,
+    private val rxBytes: () -> Long = { TrafficStats.getUidRxBytes(Process.myUid()) },
+) : VideoEngine {
     private var player: ExoPlayer? = null
     private var sockets: RtspSockets? = null
+    private var dataWatch: DataWatch? = null
     private var surfaceView: SurfaceView? = null
     private var surface: Surface? = null
 
@@ -47,7 +62,7 @@ class Media3Engine(private val context: Context) : VideoEngine {
         player?.setVideoSurface(target)
     }
 
-    override fun open(url: ConnectionUrl, listener: VideoEngine.Listener) {
+    override fun open(url: ConnectionUrl, transport: Transport, listener: VideoEngine.Listener) {
         close()
         val net = RtspSockets(TIMEOUT_MS.toInt())
         val p = ExoPlayer.Builder(context, renderersFactory())
@@ -55,10 +70,13 @@ class Media3Engine(private val context: Context) : VideoEngine {
             .setReleaseTimeoutMs(RELEASE_TIMEOUT_MS)
             .build()
         surfaceView?.let(p::setVideoSurfaceView) ?: surface?.let(p::setVideoSurface)
-        p.addListener(PlayerEvents(p, listener))
-        p.addAnalyticsListener(DecoderEvents(listener))
+        val watch = DataWatch(rxBytes, listener)
+        p.addListener(PlayerEvents(p, listener, watch))
+        p.addAnalyticsListener(DecoderEvents(listener, transport))
+        // Sem `force`, o Media3 começa pelo UDP e só volta ao TCP depois do
+        // prazo dele; o controlador troca antes, pelos próprios 5 s (D4).
         val source = RtspMediaSource.Factory()
-            .setForceUseRtpTcp(true)
+            .setForceUseRtpTcp(transport == Transport.Tcp)
             .setTimeoutMs(TIMEOUT_MS)
             .setSocketFactory(net)
             .createMediaSource(MediaItem.fromUri(url.expose()))
@@ -67,6 +85,7 @@ class Media3Engine(private val context: Context) : VideoEngine {
         p.prepare()
         player = p
         sockets = net
+        dataWatch = watch
     }
 
     /**
@@ -80,6 +99,8 @@ class Media3Engine(private val context: Context) : VideoEngine {
         val net = sockets
         player = null
         sockets = null
+        dataWatch?.stop()
+        dataWatch = null
         net?.abortPending()
         p.release()
         net?.closeAll()
@@ -94,11 +115,24 @@ class Media3Engine(private val context: Context) : VideoEngine {
         .setPrioritizeTimeOverSizeThresholds(true)
         .build()
 
-    private class PlayerEvents(private val player: ExoPlayer, private val listener: VideoEngine.Listener) : Player.Listener {
+    private class PlayerEvents(
+        private val player: ExoPlayer,
+        private val listener: VideoEngine.Listener,
+        private val watch: DataWatch,
+    ) : Player.Listener {
         private var failed = false
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (isPlaying && !failed) listener.onPlaying()
+            if (isPlaying && !failed) {
+                watch.stop()
+                listener.onPlaying()
+            }
+        }
+
+        /** A timeline da sessão chega com a resposta ao `DESCRIBE`. */
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            if (failed || reason != Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE || timeline.isEmpty) return
+            if (watch.start()) listener.onConnected()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -107,22 +141,26 @@ class Media3Engine(private val context: Context) : VideoEngine {
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            fail(mapPlaybackError(error))
+            fail(mapPlaybackError(error), shouldTryUdp(error))
         }
 
         override fun onTracksChanged(tracks: Tracks) {
             tracksFailure(tracks)?.let(::fail)
         }
 
-        private fun fail(error: StreamError) {
+        private fun fail(error: StreamError, transportSuspect: Boolean = false) {
             if (failed) return
             failed = true
+            watch.stop()
             player.playWhenReady = false
-            listener.onFailure(error)
+            listener.onFailure(error, transportSuspect)
         }
     }
 
-    private class DecoderEvents(private val listener: VideoEngine.Listener) : AnalyticsListener {
+    private class DecoderEvents(
+        private val listener: VideoEngine.Listener,
+        private val transport: Transport,
+    ) : AnalyticsListener {
         private var decoder: String? = null
         private var format: Format? = null
 
@@ -148,11 +186,60 @@ class Media3Engine(private val context: Context) : VideoEngine {
         private fun publish() {
             val name = decoder ?: return
             val f = format ?: return
-            listener.onInfo(StreamInfo(codecName(f.sampleMimeType), f.width, f.height, name, isHardware(name)))
+            listener.onInfo(StreamInfo(codecName(f.sampleMimeType), f.width, f.height, name, isHardware(name), transport))
+        }
+    }
+
+    /**
+     * Depois da conexão, confere a cada [DATA_POLL_MS] se o app recebeu mais
+     * de [DATA_BYTES] desde a resposta ao `DESCRIBE`, e avisa
+     * [VideoEngine.Listener.onData] uma vez. Sem contagem no aparelho
+     * (`TrafficStats` sem suporte), avisa na hora, e a espera de dados do
+     * controlador não age.
+     */
+    private class DataWatch(private val rxBytes: () -> Long, private val listener: VideoEngine.Listener) {
+        private val handler = Handler(Looper.getMainLooper())
+        private var baseline = 0L
+        private var watching = false
+        private var done = false
+
+        /** Começa a vigiar; devolve `false` se já começou ou acabou. */
+        fun start(): Boolean {
+            if (watching || done) return false
+            val now = rxBytes()
+            if (now < 0) {
+                done = true
+                handler.post { listener.onData() }
+                return true
+            }
+            baseline = now
+            watching = true
+            handler.postDelayed(::check, DATA_POLL_MS)
+            return true
+        }
+
+        private fun check() {
+            if (!watching) return
+            if (rxBytes() - baseline >= DATA_BYTES) {
+                stop()
+                listener.onData()
+            } else {
+                handler.postDelayed(::check, DATA_POLL_MS)
+            }
+        }
+
+        fun stop() {
+            watching = false
+            done = true
+            handler.removeCallbacksAndMessages(null)
         }
     }
 
     companion object {
+        /** Bytes recebidos depois do `DESCRIBE` que contam como dado (as respostas RTSP somam menos de 1 KB). */
+        const val DATA_BYTES = 4_096L
+        const val DATA_POLL_MS = 200L
+
         // Buffers pequenos: a imagem aparece logo e a latência fica baixa (D3).
         const val MIN_BUFFER_MS = 250
         const val MAX_BUFFER_MS = 1_000

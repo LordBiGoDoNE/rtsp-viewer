@@ -16,12 +16,14 @@ import rtspviewer.core.domain.RtspUrl
 /** Motor falso: registra aberturas e fechamentos e deixa o teste disparar eventos. */
 private class FakeEngine : VideoEngine {
     var opens = 0
+    val transports = mutableListOf<Transport>()
     var closes = 0
     var listener: VideoEngine.Listener? = null
     val isOpen get() = listener != null
 
-    override fun open(url: rtspviewer.core.domain.ConnectionUrl, listener: VideoEngine.Listener) {
+    override fun open(url: rtspviewer.core.domain.ConnectionUrl, transport: Transport, listener: VideoEngine.Listener) {
         opens++
+        transports += transport
         this.listener = listener
     }
 
@@ -206,6 +208,198 @@ class PlayerControllerTest {
         e.listener!!.onFailure(StreamError.AuthenticationFailed())
         c.retry()
         assertEquals(PlayerState.Connecting, c.state.value)
+        assertEquals(2, e.opens)
+    }
+
+    // Reserva UDP (design D4 da compat-yoosee), com motor falso e tempo virtual.
+
+    private val udpRequest = StreamRequest(
+        CameraId.generate(),
+        RtspUrl.parse("rtsp://h/onvif1").url.withCredentials("admin", null),
+        "rtsp://h/onvif1",
+    )
+
+    private fun TestScope.controller(engine: FakeEngine, memory: TransportMemory) =
+        PlayerController(engine, backgroundScope, memory) { testScheduler.currentTime }
+
+    private val info = StreamInfo("h264", 1280, 720, "c2.qti.avc.decoder", true)
+
+    @Test
+    fun falhaDeTransporteAntesDosDadosTentaUdpNaHora() = runTest {
+        val e = FakeEngine()
+        val c = controller(e)
+        c.start(udpRequest)
+        e.listener!!.onConnected()
+        e.listener!!.onFailure(StreamError.Unreachable("SETUP 461"), transportSuspect = true)
+        assertEquals(listOf(Transport.Tcp, Transport.Udp), e.transports)
+        assertEquals(PlayerState.Connecting, c.state.value, "a troca é transparente")
+        assertEquals(1, e.closes, "a tentativa TCP fecha antes da UDP")
+        e.listener!!.onInfo(info.copy(transport = Transport.Udp))
+        e.listener!!.onPlaying()
+        assertEquals(PlayerState.Playing, c.state.value)
+        assertEquals(Transport.Udp, c.info.value!!.transport)
+    }
+
+    @Test
+    fun aTrocaAconteceUmaVezPorAbertura() = runTest {
+        val e = FakeEngine()
+        val c = controller(e)
+        c.start(udpRequest)
+        e.listener!!.onFailure(StreamError.Unreachable("SETUP 461"), transportSuspect = true)
+        e.listener!!.onFailure(StreamError.Unreachable("sem UDP"), transportSuspect = true)
+        assertIs<PlayerState.Reconnecting>(c.state.value)
+        assertEquals(listOf(Transport.Tcp, Transport.Udp), e.transports, "sem laço de tentativas")
+        // A reconexão é uma abertura nova: começa por TCP e pode trocar de novo.
+        advanceTimeBy(1_001)
+        runCurrent()
+        assertEquals(listOf(Transport.Tcp, Transport.Udp, Transport.Tcp), e.transports)
+        e.listener!!.onFailure(StreamError.Unreachable("SETUP 461"), transportSuspect = true)
+        assertEquals(Transport.Udp, e.transports.last())
+    }
+
+    @Test
+    fun falhasQueNaoSaoDeTransporteNaoTrocam() = runTest {
+        val e = FakeEngine()
+        val c = controller(e)
+        c.start(udpRequest)
+        e.listener!!.onFailure(StreamError.AuthenticationFailed())
+        assertIs<PlayerState.Failed>(c.state.value)
+        assertEquals(listOf(Transport.Tcp), e.transports)
+
+        c.start(udpRequest)
+        e.listener!!.onFailure(StreamError.Unreachable("connect"), transportSuspect = false)
+        assertIs<PlayerState.Reconnecting>(c.state.value)
+        assertEquals(listOf(Transport.Tcp, Transport.Tcp), e.transports)
+    }
+
+    @Test
+    fun depoisDosDadosNadaTrocaDeTransporte() = runTest {
+        val e = FakeEngine()
+        val c = controller(e)
+        c.start(udpRequest)
+        e.listener!!.onConnected()
+        e.listener!!.onData()
+        e.listener!!.onFailure(StreamError.Unreachable("queda"), transportSuspect = true)
+        assertIs<PlayerState.Reconnecting>(c.state.value)
+        assertEquals(listOf(Transport.Tcp), e.transports)
+    }
+
+    @Test
+    fun semDadosEm5sDepoisDaConexaoTentaUdp() = runTest {
+        val e = FakeEngine()
+        val c = controller(e)
+        c.start(udpRequest)
+        e.listener!!.onConnected()
+        advanceTimeBy(NO_DATA_TIMEOUT_MS - 1)
+        runCurrent()
+        assertEquals(listOf(Transport.Tcp), e.transports)
+        advanceTimeBy(2)
+        runCurrent()
+        assertEquals(listOf(Transport.Tcp, Transport.Udp), e.transports)
+        assertEquals(PlayerState.Connecting, c.state.value)
+        // A tentativa UDP sem dados também: segue a reconexão normal.
+        e.listener!!.onConnected()
+        advanceTimeBy(NO_DATA_TIMEOUT_MS + 1)
+        runCurrent()
+        val s = assertIs<PlayerState.Reconnecting>(c.state.value)
+        assertEquals(1, s.attempt)
+        assertEquals(listOf(Transport.Tcp, Transport.Udp), e.transports)
+    }
+
+    @Test
+    fun dadosChegandoCancelamAEsperaDe5s() = runTest {
+        val e = FakeEngine()
+        val c = controller(e)
+        c.start(udpRequest)
+        e.listener!!.onConnected()
+        advanceTimeBy(1_000)
+        e.listener!!.onData()
+        advanceTimeBy(NO_DATA_TIMEOUT_MS * 2)
+        runCurrent()
+        assertEquals(listOf(Transport.Tcp), e.transports, "câmera lenta não é câmera sem dados")
+        assertEquals(PlayerState.Connecting, c.state.value)
+    }
+
+    @Test
+    fun semConexaoAEsperaDeDadosNaoCorre() = runTest {
+        val e = FakeEngine()
+        val c = controller(e)
+        c.start(udpRequest)
+        advanceTimeBy(NO_DATA_TIMEOUT_MS * 3)
+        runCurrent()
+        assertEquals(listOf(Transport.Tcp), e.transports, "câmera inacessível não troca de transporte")
+        assertEquals(PlayerState.Connecting, c.state.value)
+    }
+
+    @Test
+    fun prazoDoPrimeiroQuadroContaDaTentativaQueConectou() = runTest {
+        val e = FakeEngine()
+        val c = controller(e)
+        c.start(udpRequest)
+        e.listener!!.onConnected()
+        e.listener!!.onInfo(info)
+        advanceTimeBy(3_000)
+        e.listener!!.onFailure(StreamError.Unreachable("SETUP 461"), transportSuspect = true)
+        // Tentativa UDP: decoder pronto 3 s depois do início da abertura.
+        e.listener!!.onConnected()
+        e.listener!!.onData()
+        e.listener!!.onInfo(info.copy(transport = Transport.Udp))
+        advanceTimeBy(FIRST_FRAME_TIMEOUT_MS - 1)
+        runCurrent()
+        assertEquals(PlayerState.Connecting, c.state.value, "o prazo não conta a tentativa TCP")
+        advanceTimeBy(2)
+        runCurrent()
+        assertIs<PlayerState.Failed>(c.state.value)
+    }
+
+    @Test
+    fun transporteQueFuncionouELembradoEnquantoOProcessoVive() = runTest {
+        val memory = TransportMemory()
+        val e = FakeEngine()
+        val c = controller(e, memory)
+        c.start(udpRequest)
+        e.listener!!.onFailure(StreamError.Unreachable("SETUP 461"), transportSuspect = true)
+        e.listener!!.onPlaying()
+        assertEquals(Transport.Udp, memory["rtsp://h/onvif1"])
+
+        // Fechar e abrir de novo (mesma memória, outra tela): começa por UDP.
+        c.stop()
+        val e2 = FakeEngine()
+        val c2 = controller(e2, memory)
+        c2.start(udpRequest)
+        assertEquals(listOf(Transport.Udp), e2.transports)
+        // Outra câmera continua começando por TCP.
+        c2.start(request)
+        assertEquals(Transport.Tcp, e2.transports.last())
+
+        // Se o lembrado falhar antes dos dados, tenta o outro uma vez.
+        c2.start(udpRequest)
+        e2.listener!!.onFailure(StreamError.Unreachable("sem UDP"), transportSuspect = true)
+        assertEquals(listOf(Transport.Udp, Transport.Tcp, Transport.Udp, Transport.Tcp), e2.transports)
+
+        // App reiniciado (memória nova): TCP.
+        val e3 = FakeEngine()
+        controller(e3, TransportMemory()).start(udpRequest)
+        assertEquals(listOf(Transport.Tcp), e3.transports)
+    }
+
+    @Test
+    fun pararDuranteAReservaEncerraEIgnoraEventosAtrasados() = runTest {
+        val e = FakeEngine()
+        val c = controller(e)
+        c.start(udpRequest)
+        val tcp = e.listener!!
+        tcp.onFailure(StreamError.Unreachable("SETUP 461"), transportSuspect = true)
+        val udp = e.listener!!
+        c.stop()
+        assertEquals(PlayerState.Idle, c.state.value)
+        assertEquals(false, e.isOpen)
+        udp.onConnected()
+        udp.onPlaying()
+        tcp.onFailure(StreamError.Unreachable("atrasado"), transportSuspect = true)
+        advanceTimeBy(NO_DATA_TIMEOUT_MS * 2)
+        runCurrent()
+        assertEquals(PlayerState.Idle, c.state.value)
         assertEquals(2, e.opens)
     }
 }

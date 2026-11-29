@@ -88,3 +88,31 @@ escopo do desktop: cadastro, visualização e ONVIF.
   orienta guardar uma cópia.
 - O emulador do CI não enxerga a rede local real; a busca com câmera real só
   é testada no celular.
+
+## Adendo 2026-11-28: reserva UDP (spec `compat-yoosee`)
+
+- **Transporte:** o `Media3Engine` abre com `setForceUseRtpTcp(true)` para TCP
+  e `false` para UDP. O `PlayerController` decide a troca, uma vez por
+  abertura, sem esperar:
+  - falha suspeita de transporte antes de chegar dado (`shouldTryUdp`: status
+    RTSP no `SETUP` que não seja 401/403/404, ou conexão fechada pela câmera);
+  - ou nenhum dado em 5 s depois da conexão.
+- **Sinais:**
+  - a conexão é a timeline da sessão (resposta ao `DESCRIBE`);
+  - os dados são bytes recebidos pelo app (`TrafficStats` do próprio UID),
+    porque o Media3 descarta as amostras até o primeiro quadro-chave.
+- **Memória:** o transporte que deu o primeiro quadro fica num
+  `TransportMemory` do `AppContainer`, por URL sem credenciais, durante a vida
+  do processo. Nada vai para disco.
+- **Informações:** mostra "Transporte: TCP" ou "Transporte: UDP".
+- **Sem permissão nova:** a `INTERNET` cobre o UDP, e o Media3 abre os sockets
+  UDP dele na rede ativa.
+- **Testes:**
+  - JVM com motor falso e tempo virtual;
+  - instrumentados com o Media3 de verdade, com um servidor RTSP falso no
+    processo e a câmera só UDP.
+  - O vídeo por UDP é exigido só no celular, com o MediaMTX rodando direto no
+    PC: o RTP da câmera falsa no Docker não atravessa o NAT do emulador.
+- **Limite:** sem contagem de bytes no aparelho, a espera de 5 s sem dados não
+  age; a troca por erro no `SETUP` continua.
+

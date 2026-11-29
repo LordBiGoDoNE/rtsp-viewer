@@ -43,11 +43,14 @@ class TextsTest {
                 "Codec: video/avc",
                 "Resolução: 1920x1080",
                 "Decodificação: hardware (c2.qti.avc.decoder)",
+                "Transporte: TCP",
                 "Endereço: rtsp://192.168.0.10/s",
             ),
             Texts.info(info, "rtsp://192.168.0.10/s"),
         )
         assertEquals(listOf("Endereço: rtsp://192.168.0.10/s"), Texts.info(null, "rtsp://192.168.0.10/s"))
+        val udp = info.copy(transport = rtspviewer.app.player.Transport.Udp)
+        assertEquals("Transporte: UDP", Texts.info(udp, "rtsp://192.168.0.10/s")[3])
     }
 
     @Test

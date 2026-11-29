@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import rtspviewer.app.player.PlayerController
+import rtspviewer.app.player.TransportMemory
 import rtspviewer.app.player.VideoEngine
 import rtspviewer.core.application.AddressInput
 import rtspviewer.core.application.CameraCatalog
@@ -60,6 +61,8 @@ class AppPorts(
     val attachSurface: (SurfaceView?) -> Unit = {},
     /** Onde rodam o catálogo (arquivo e cofre), a consulta e a busca. */
     val io: CoroutineDispatcher = Dispatchers.IO,
+    /** Transporte que funcionou por câmera, durante a vida do processo (D4). */
+    val transports: TransportMemory = TransportMemory(),
     /** Versão exibida em "Sobre"; lida só quando a tela abre. */
     val version: () -> String = { "" },
 )
@@ -148,7 +151,7 @@ class AppViewModel(private val ports: AppPorts) : ViewModel() {
     private val catalog = CompletableDeferred<CameraCatalog?>()
     private var loadError: String? = null
 
-    val player = PlayerController(ports.engine, viewModelScope)
+    val player = PlayerController(ports.engine, viewModelScope, ports.transports)
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()

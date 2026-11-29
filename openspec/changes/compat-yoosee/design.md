@@ -117,6 +117,27 @@ o teste com uma câmera dele.
   - Ressalva: o UDP do emulador passa pelo NAT do emulador. Se o RTP por UDP
     não atravessar esse NAT, o teste instrumentado UDP roda só no celular, e o
     CI cobre a decisão no JVM. Isso é decidido no grupo 3 e registrado aqui.
+  - **Decisão do grupo 3 (2026-11-28):**
+    - No emulador do CI, a câmera só UDP verifica a troca de transporte: o 461
+      leva ao UDP, e a senha errada não troca.
+    - O vídeo por UDP é exigido só com o argumento `udpVideo`, no celular com
+      o MediaMTX rodando direto no PC.
+    - Motivo: a câmera falsa do Docker manda o RTP para o gateway da rede do
+      Docker, onde o emulador não escuta. No Docker Desktop do Windows,
+      acontece o mesmo com o celular.
+    - Os casos que o MediaMTX não imita (aceitar o `PLAY` por TCP sem mandar
+      nada, fechar no `SETUP`) usam um servidor RTSP falso no processo de
+      teste, no emulador e no celular.
+- **Sinais usados (grupo 3):**
+  - **Conexão:** a timeline da sessão (resposta ao `DESCRIBE`) marca a
+    conexão. Os 5 s contam daí, o que é poucos milissegundos antes do `PLAY`.
+    Falha de conexão nunca dá esse sinal, então não dispara a reserva.
+  - **Dados:** a entrada de bytes no app (`TrafficStats` do próprio UID, mais
+    de 4 KB desde a conexão) marca a chegada de dados, nos dois transportes.
+    O buffer do Media3 não serve: ele descarta as amostras até o primeiro
+    quadro-chave, e um GOP longo pareceria "sem dados".
+  - **Sem contagem:** se o aparelho não tiver contagem de bytes, a espera de
+    5 s não age, e vale o comportamento anterior.
 
 ### D5. Câmera falsa "Yoosee"
 
