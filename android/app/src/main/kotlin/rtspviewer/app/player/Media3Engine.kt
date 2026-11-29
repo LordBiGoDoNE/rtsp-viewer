@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.os.SystemClock
 import android.view.Surface
 import android.view.SurfaceView
 import androidx.annotation.OptIn
@@ -71,14 +72,20 @@ class Media3Engine(
         player?.setVideoSurface(target)
     }
 
+    /** Ver [DATA_SIGNAL_DELAY_MS]. */
+    override val dataSignalDelayMs: Long = DATA_SIGNAL_DELAY_MS
+
     override fun open(url: ConnectionUrl, transport: Transport, listener: VideoEngine.Listener) {
         close()
         val token = Any()
         val decoderEvents = DecoderEvents(listener, transport)
+        val watch = DataWatch(rxBytes, listener)
         val net = RtspSockets(TIMEOUT_MS.toInt()) { count ->
             if (transport == Transport.Udp && count == 2) {
                 main.post {
                     if (attempt !== token) return@post
+                    // Conexão nova: a vigia de dados recomeça daqui.
+                    watch.restart()
                     listener.onTransport(Transport.Tcp)
                     decoderEvents.useTransport(Transport.Tcp)
                 }
@@ -89,7 +96,6 @@ class Media3Engine(
             .setReleaseTimeoutMs(RELEASE_TIMEOUT_MS)
             .build()
         surfaceView?.let(p::setVideoSurfaceView) ?: surface?.let(p::setVideoSurface)
-        val watch = DataWatch(rxBytes, listener)
         p.addListener(PlayerEvents(p, listener, watch))
         p.addAnalyticsListener(decoderEvents)
         // Sem `force`, o Media3 começa pelo UDP e pode voltar sozinho ao TCP
@@ -232,7 +238,8 @@ class Media3Engine(
      */
     private class DataWatch(private val rxBytes: () -> Long, private val listener: VideoEngine.Listener) {
         private val handler = Handler(Looper.getMainLooper())
-        private val signal = DataSignal()
+        private var signal = DataSignal()
+        private var startedAt = 0L
         private var watching = false
         private var done = false
 
@@ -245,15 +252,24 @@ class Media3Engine(
                 handler.post { listener.onData() }
                 return true
             }
-            signal.reading(now)
+            startedAt = SystemClock.elapsedRealtime()
+            signal.reading(now, 0)
             watching = true
             handler.postDelayed(::check, DATA_POLL_MS)
             return true
         }
 
+        /** O Media3 abriu outra conexão (volta ao TCP): nova linha de base, se ainda vigiando. */
+        fun restart() {
+            if (!watching) return
+            signal = DataSignal()
+            startedAt = SystemClock.elapsedRealtime()
+            signal.reading(rxBytes(), 0)
+        }
+
         private fun check() {
             if (!watching) return
-            if (signal.reading(rxBytes())) {
+            if (signal.reading(rxBytes(), SystemClock.elapsedRealtime() - startedAt)) {
                 stop()
                 listener.onData()
             } else {
@@ -270,6 +286,12 @@ class Media3Engine(
 
     companion object {
         const val DATA_POLL_MS = 200L
+
+        /**
+         * Defasagem do sinal de dados: cache do `TrafficStats` (~1 s), o tempo
+         * de juntar 4 KB a 256 kbit/s (~130 ms) e uma leitura (200 ms), com folga.
+         */
+        const val DATA_SIGNAL_DELAY_MS = 1_500L
 
         // Buffers pequenos: a imagem aparece logo e a latência fica baixa (D3).
         const val MIN_BUFFER_MS = 250

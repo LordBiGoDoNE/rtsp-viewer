@@ -75,6 +75,8 @@ class ReservaUdpTest {
         val transports: MutableList<Transport> = Collections.synchronizedList(mutableListOf())
         val signals: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
+        override val dataSignalDelayMs: Long get() = real.dataSignalDelayMs
+
         override fun open(url: ConnectionUrl, transport: Transport, listener: VideoEngine.Listener) {
             transports += transport
             real.open(
@@ -248,15 +250,16 @@ class ReservaUdpTest {
     fun conexaoFechadaNoSetupTcpTentaUdp() {
         // A conexão RTSP fechada no SETUP não chega ao player como erro no
         // Media3 1.11 (visto no celular, 2026-11-29): quem troca é a espera
-        // de 5 s sem dados, contada da resposta ao DESCRIBE.
+        // sem dados (5 s mais a defasagem do contador), contada da resposta
+        // ao DESCRIBE.
         val (url, log) = fakeRtsp(TcpSetup.Close)
         val inicio = System.nanoTime()
         abre(request(url))
-        esperaAte(NO_DATA_TIMEOUT_MS + 3_000, { "${engine.transports} ${engine.signals} $log" }) { engine.transports.size >= 2 }
+        esperaAte(NO_DATA_TIMEOUT_MS + Media3Engine.DATA_SIGNAL_DELAY_MS + 3_000, { "${engine.transports} ${engine.signals} $log" }) { engine.transports.size >= 2 }
         val segundos = (System.nanoTime() - inicio) / 1e9
         assertEquals("${engine.signals} $log", listOf(Transport.Tcp, Transport.Udp), engine.transports.toList())
         assertTrue("conectou: ${engine.signals}", "conectou Tcp" in engine.signals)
-        assertTrue("trocou em $segundos s ($log)", segundos < NO_DATA_TIMEOUT_MS / 1000.0 + 2)
+        assertTrue("trocou em $segundos s ($log)", segundos < (NO_DATA_TIMEOUT_MS + Media3Engine.DATA_SIGNAL_DELAY_MS) / 1000.0 + 1.5)
     }
 
     @Test

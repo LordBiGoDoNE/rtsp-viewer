@@ -104,9 +104,12 @@ escopo do desktop: cadastro, visualização e ONVIF.
   - os dados são bytes recebidos pelo app (`TrafficStats` do próprio UID),
     porque o Media3 descarta as amostras até o primeiro quadro-chave. O
     contador vem de um cache de ~1 s, e a primeira mudança pode ser a sobra
-    da sessão anterior: ela vira a linha de base, e contam 4 KB ou mais
-    depois dela, crescendo em duas leituras (`DataSignal`). Tráfego de outro
-    recurso do app que siga chegando durante a espera ainda conta.
+    da sessão anterior: a mudança em até 1,5 s depois da conexão vira a linha
+    de base, e depois uma leitura com 4 KB ou mais acima dela conta
+    (`DataSignal`).
+  - a decisão "sem dados" espera os 5 s mais a defasagem do contador (1,5 s):
+    sai 6,5 s depois da conexão, e recomeça quando o Media3 volta sozinho ao
+    TCP. Tráfego de outro recurso do app durante a espera ainda conta.
 - **Transporte efetivo (revisão do grupo 3, 2026-11-29):** sem `force`, o
   Media3 1.11 volta sozinho ao TCP na mesma tentativa (461 no `SETUP` por UDP,
   ou nenhum pacote UDP no prazo dele). Essa volta não é impedida (o 461 não

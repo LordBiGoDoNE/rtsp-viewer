@@ -47,6 +47,13 @@ interface VideoEngine {
     /** Encerra a conexão e libera o decoder. Idempotente. */
     fun close()
 
+    /**
+     * Quanto o aviso [Listener.onData] pode chegar depois dos dados (o
+     * contador de bytes do Android vem de um cache). O controlador espera isso
+     * além dos 5 s antes de decidir que não chegou nada.
+     */
+    val dataSignalDelayMs: Long get() = 0
+
     interface Listener {
         /** A câmera respondeu ao `DESCRIBE`: a conexão RTSP está de pé. */
         fun onConnected() {}
@@ -81,7 +88,8 @@ interface VideoEngine {
  * Reserva UDP (design D4 da `compat-yoosee`): cada abertura começa pelo
  * transporte lembrado para a câmera em [transports], ou por TCP. Se a
  * tentativa falhar por transporte antes de chegar dado ([shouldTryUdp]), ou
- * se nenhum dado chegar em [NO_DATA_TIMEOUT_MS] depois da conexão, a mesma
+ * se nenhum dado chegar em [NO_DATA_TIMEOUT_MS] depois da conexão (mais a
+ * defasagem do sinal, [VideoEngine.dataSignalDelayMs]), a mesma
  * abertura tenta o outro transporte uma vez, sem esperar. O transporte que
  * deu o primeiro quadro fica lembrado: o efetivo, não o pedido. Se o Media3
  * voltar sozinho do UDP para o TCP ([VideoEngine.Listener.onTransport]), a
@@ -175,13 +183,7 @@ class PlayerController(
             object : VideoEngine.Listener {
                 override fun onConnected() {
                     if (mySession != session || dataSeen || dataJob != null) return
-                    dataJob = scope.launch {
-                        delay(NO_DATA_TIMEOUT_MS)
-                        dataJob = null
-                        if (mySession == session && !dataSeen) {
-                            failed(StreamError.Unreachable("nenhum dado de vídeo em ${NO_DATA_TIMEOUT_MS / 1000} s"), transportSuspect = true)
-                        }
-                    }
+                    waitForData(mySession)
                 }
 
                 override fun onData() {
@@ -193,6 +195,13 @@ class PlayerController(
                     if (mySession != session || transport == effective) return
                     effective = transport
                     switched = true
+                    // Conexão nova do Media3: a espera recomeça. Sem isso, a
+                    // volta ao TCP depois do prazo UDP dele (5 s) quase não
+                    // teria tempo de mostrar dados.
+                    if (!dataSeen && dataJob != null) {
+                        dataJob?.cancel()
+                        waitForData(mySession)
+                    }
                 }
 
                 override fun onPlaying() {
@@ -223,6 +232,17 @@ class PlayerController(
                 }
             },
         )
+    }
+
+    /** Espera dados por [NO_DATA_TIMEOUT_MS], mais a defasagem do sinal do motor. */
+    private fun waitForData(mySession: Long) {
+        dataJob = scope.launch {
+            delay(NO_DATA_TIMEOUT_MS + engine.dataSignalDelayMs)
+            dataJob = null
+            if (mySession == session && !dataSeen) {
+                failed(StreamError.Unreachable("nenhum dado de vídeo em ${NO_DATA_TIMEOUT_MS / 1000} s"), transportSuspect = true)
+            }
+        }
     }
 
     private fun dataArrived() {

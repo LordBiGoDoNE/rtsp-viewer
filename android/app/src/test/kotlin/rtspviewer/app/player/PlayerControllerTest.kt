@@ -20,6 +20,7 @@ private class FakeEngine : VideoEngine {
     var closes = 0
     var listener: VideoEngine.Listener? = null
     val isOpen get() = listener != null
+    override var dataSignalDelayMs = 0L
 
     override fun open(url: rtspviewer.core.domain.ConnectionUrl, transport: Transport, listener: VideoEngine.Listener) {
         opens++
@@ -411,6 +412,56 @@ class PlayerControllerTest {
         runCurrent()
         assertIs<PlayerState.Reconnecting>(c.state.value)
         assertEquals(listOf(Transport.Udp), e.transports, "os dois transportes já foram tentados")
+    }
+
+    @Test
+    fun aEsperaDeDadosSomaADefasagemDoSinalDoMotor() = runTest {
+        val e = FakeEngine().apply { dataSignalDelayMs = Media3Engine.DATA_SIGNAL_DELAY_MS }
+        val c = controller(e)
+        c.start(udpRequest)
+        e.listener!!.onConnected()
+        advanceTimeBy(NO_DATA_TIMEOUT_MS + Media3Engine.DATA_SIGNAL_DELAY_MS - 1)
+        runCurrent()
+        assertEquals(listOf(Transport.Tcp), e.transports, "o aviso dos dados pode estar a caminho")
+        advanceTimeBy(2)
+        runCurrent()
+        assertEquals(listOf(Transport.Tcp, Transport.Udp), e.transports)
+    }
+
+    @Test
+    fun dadosVistosDepoisDos5sDentroDaDefasagemNaoTrocam() = runTest {
+        // Câmera TCP que começa a mandar dados em ~4,5 s: o contador em cache
+        // só mostra depois dos 5 s.
+        val e = FakeEngine().apply { dataSignalDelayMs = Media3Engine.DATA_SIGNAL_DELAY_MS }
+        val c = controller(e)
+        c.start(udpRequest)
+        e.listener!!.onConnected()
+        advanceTimeBy(NO_DATA_TIMEOUT_MS + 1_000)
+        e.listener!!.onData()
+        advanceTimeBy(NO_DATA_TIMEOUT_MS * 2)
+        runCurrent()
+        assertEquals(listOf(Transport.Tcp), e.transports)
+        assertEquals(PlayerState.Connecting, c.state.value)
+    }
+
+    @Test
+    fun voltaDoMedia3AoTcpRecomecaAEsperaDeDados() = runTest {
+        val memory = TransportMemory().apply { remember("rtsp://h/onvif1", Transport.Udp) }
+        val e = FakeEngine()
+        val c = controller(e, memory)
+        c.start(udpRequest)
+        e.listener!!.onConnected()
+        // O Media3 desiste do UDP no prazo dele e abre a conexão TCP.
+        advanceTimeBy(NO_DATA_TIMEOUT_MS - 100)
+        e.listener!!.onTransport(Transport.Tcp)
+        advanceTimeBy(NO_DATA_TIMEOUT_MS - 1)
+        runCurrent()
+        assertEquals(PlayerState.Connecting, c.state.value, "o TCP tem os próprios 5 s")
+        e.listener!!.onData()
+        e.listener!!.onPlaying()
+        assertEquals(PlayerState.Playing, c.state.value)
+        assertEquals(Transport.Tcp, memory["rtsp://h/onvif1"])
+        assertEquals(listOf(Transport.Udp), e.transports)
     }
 
     @Test

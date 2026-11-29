@@ -161,14 +161,29 @@ o teste com uma câmera dele.
       anterior recebeu antes de fechar (centenas de KB) e cancelava a espera
       de 5 s; a câmera sem dados terminava em "Formato não suportado", sem
       reserva (revisão do grupo 3, 2026-11-29, reproduzido no celular).
-    - Regra (`DataSignal`): a primeira mudança vira a linha de base; contam
-      como dados 4 KB ou mais depois dela, crescendo em duas leituras
-      diferentes. Câmera lenta ou com GOP longo continua contando, porque o
-      tráfego segue chegando; com o cache de 1 s, o sinal sai em 2 a 3 s,
-      dentro dos 5 s.
-    - Limite: tráfego de outro recurso do app que siga chegando durante a
-      espera (busca ONVIF, outra câmera aberta) ainda conta como dados. Um
-      pico isolado não conta.
+    - Regra (`DataSignal`, revista na reverificação do grupo 3): a primeira
+      mudança do contador em até 1,5 s depois da conexão vira a linha de base
+      (é onde a sobra aparece); depois disso, uma única leitura com 4 KB ou
+      mais acima da base conta como dados. A versão anterior exigia duas
+      leituras crescentes depois da base, e uma câmera TCP que começasse a
+      mandar dados ~2 s depois da conexão passava dos 5 s sem sinal e trocava
+      para UDP sem necessidade.
+    - Defasagem e margem real: com o cache, o sinal chega até ~1,3 s depois
+      dos dados (1 s de cache, 4 KB a 256 kbit/s, uma leitura de 200 ms). O
+      controlador espera os 5 s mais essa defasagem
+      (`VideoEngine.dataSignalDelayMs`, 1,5 s no `Media3Engine`): a decisão
+      "sem dados" sai 6,5 s depois da conexão. Dados de 256 kbit/s ou mais que
+      começam antes dos 5 s são vistos antes disso (teste JVM com o cache
+      simulado, em todas as fases).
+    - Volta interna do Media3 ao TCP: a espera recomeça na conexão nova. Sem
+      isso, a volta pelo prazo UDP dele (~5 s) deixava ao TCP só o resto dos
+      6,5 s, e uma câmera lembrada como UDP que só funciona por TCP nunca
+      tocaria. Custo: nessa volta, a decisão pode sair até ~11,5 s depois da
+      primeira conexão; ela acontece no máximo uma vez por tentativa.
+    - Limites: tráfego de outro recurso do app durante a espera (busca ONVIF,
+      outra câmera aberta) conta como dados; com cache mais longo que ~1,5 s,
+      a sobra pode contar como dado; câmera abaixo de 256 kbit/s que começa
+      logo antes dos 5 s pode não ser vista a tempo.
   - **Sem contagem:** se o aparelho não tiver contagem de bytes, a espera de
     5 s não age, e vale o comportamento anterior.
 
