@@ -7,8 +7,12 @@
 //! Os testes da câmera só UDP rodam quando `RTSP_TEST_UDP_BASE` está definida
 //! (por exemplo `rtsp://localhost:8556`).
 
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use rtsp_viewer_core::application::ports::{
@@ -334,16 +338,77 @@ fn secundario_da_camera_so_udp_reproduz_por_udp() {
     assert_eq!((info.width, info.height), (640, 360));
 }
 
+/// Conexões e métodos RTSP vistos pelo repassador de `rtsp_tap`.
+#[derive(Default)]
+struct Tap {
+    connections: usize,
+    methods: Vec<String>,
+}
+
+/// Repassador TCP em `127.0.0.1` para o servidor RTSP de `base`; devolve a
+/// base que passa por ele e o registro das conexões abertas pelo cliente e
+/// dos métodos que ele pediu. Com a câmera só UDP, o cliente só manda texto
+/// RTSP pela conexão TCP.
+fn rtsp_tap(base: &str) -> (String, Arc<Mutex<Tap>>) {
+    let target = base
+        .trim_start_matches("rtsp://")
+        .split('/')
+        .next()
+        .unwrap()
+        .to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tapped = format!("rtsp://{}", listener.local_addr().unwrap());
+    let tap = Arc::new(Mutex::new(Tap::default()));
+    let log = tap.clone();
+    thread::spawn(move || {
+        for client in listener.incoming() {
+            let Ok(mut client) = client else { return };
+            let Ok(mut server) = TcpStream::connect(&target) else {
+                return;
+            };
+            log.lock().unwrap().connections += 1;
+            let (mut client_out, mut server_in) =
+                (client.try_clone().unwrap(), server.try_clone().unwrap());
+            thread::spawn(move || {
+                let _ = io::copy(&mut server_in, &mut client_out);
+                let _ = client_out.shutdown(Shutdown::Both);
+            });
+            let log = log.clone();
+            thread::spawn(move || {
+                let mut pending = String::new();
+                let mut buf = [0u8; 4096];
+                while let Ok(n @ 1..) = client.read(&mut buf) {
+                    if server.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                    pending.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    while let Some(end) = pending.find("\r\n") {
+                        let line: String = pending.drain(..end + 2).collect();
+                        if let Some((method, _)) = line.split_once(" rtsp://") {
+                            log.lock().unwrap().methods.push(method.to_string());
+                        }
+                    }
+                }
+                let _ = server.shutdown(Shutdown::Both);
+            });
+        }
+    });
+    (tapped, tap)
+}
+
 #[test]
 fn senha_errada_na_camera_so_udp_falha_sem_reconectar() {
     let base = require_udp_camera!();
+    // O repassador prova que não houve outra tentativa: o tempo não serve
+    // de indício, porque o MediaMTX atrasa a recusa de uma senha errada por
+    // um tempo aleatório (de zero a cerca de 4 s, medido).
+    let (base, tap) = rtsp_tap(&base);
     let (_handle, rx) = start(
         PlayerConfig::default(),
         request(&format!("{base}/onvif1"), Some("admin"), Some("errada")),
     );
-    let t = Instant::now();
     let mut events = vec![];
-    let failed = wait_for(&rx, Duration::from_secs(10), |e| {
+    let failed = wait_for(&rx, Duration::from_secs(15), |e| {
         events.push(e.clone());
         matches!(e, PlayerEvent::State(PlayerState::Failed(_)))
     });
@@ -364,7 +429,20 @@ fn senha_errada_na_camera_so_udp_falha_sem_reconectar() {
             .any(|e| matches!(e, PlayerEvent::State(PlayerState::Reconnecting { .. }))),
         "eventos: {events:?}"
     );
-    // A recusa vem no DESCRIBE: nada de esperar prazo nem tentar outro
-    // transporte.
-    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    // A recusa vem no DESCRIBE: uma conexão só, sem `SETUP` nem `PLAY`, ou
+    // seja, sem tentar o outro transporte e sem esperar o prazo sem pacotes.
+    // O `Failed` só sai depois de uma eventual segunda tentativa, então o
+    // registro já está completo.
+    let tap = tap.lock().unwrap();
+    assert_eq!(tap.connections, 1, "métodos: {:?}", tap.methods);
+    assert!(
+        tap.methods.iter().any(|m| m == "DESCRIBE"),
+        "métodos: {:?}",
+        tap.methods
+    );
+    assert!(
+        tap.methods.iter().all(|m| m != "SETUP" && m != "PLAY"),
+        "métodos: {:?}",
+        tap.methods
+    );
 }
