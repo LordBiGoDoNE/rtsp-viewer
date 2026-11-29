@@ -97,8 +97,23 @@ sim. Merges dependem da aprovação do pacote final.
   - primeira imagem, contando a tentativa TCP recusada;
   - latência.
   - Metas: 2 s e 1 s.
+  - [x] no desktop (2026-11-29, build release, câmera só UDP nativa em
+    `127.0.0.1`): primeira imagem 0,44 a 1,35 s com a tentativa TCP
+    recusada, 0,45 a 1,20 s ao reabrir pelo UDP lembrado; latência 0,06 a
+    0,08 s (README, "Medições (Yoosee e reserva UDP, 2026-11-29)");
+  - [ ] no celular: não medido em 2026-11-29, porque o aparelho estava com a
+    tela bloqueada (bloqueio seguro) e o agente não desbloqueia.
 - [ ] 4.4 Ponta a ponta do agente no desktop e no celular:
   - cadastro só com o IP (porta 5000);
   - fabricante Yoosee;
   - vídeo por UDP;
   - câmeras atuais ainda em TCP.
+  - [x] no desktop (2026-11-29, UI Automation, configuração isolada): só o
+    IP achou o ONVIF na porta 5000 e cadastrou `/onvif1` e `/onvif2`;
+    "Yoosee" no fim da lista de fabricantes, com a dica, montou `/onvif1`;
+    vídeo com "Transporte: UDP" (2 conexões RTSP na primeira abertura, 1 ao
+    reabrir); `/h264` com "Transporte: TCP"; senha errada deu "Usuário ou
+    senha inválidos." com 1 conexão e sem reconectar, também com o app
+    recém-aberto; depois de reiniciar o app, de novo TCP e depois UDP, sem
+    transporte no `cameras.json`;
+  - [ ] no celular: não verificado em 2026-11-29, pelo mesmo motivo do 4.3.

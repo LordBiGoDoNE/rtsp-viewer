@@ -88,6 +88,22 @@ Feitas na spec `app-android`. Aparelho: celular do usuário (Galaxy A56, Android
 
 Método da latência: o celular tira a captura de tela (`screencap`) e anota a própria hora antes dela; a diferença de relógio entre celular e PC é medida por `adb shell date` (menor ida e volta: 55 a 90 ms) e a do contêiner da câmera falsa por `docker exec date` (ida e volta de 210 ms; diferença de 3 a 5 ms). Incerteza: cerca de ±0,15 s (metade das idas e voltas, mais o instante exato da captura dentro do `screencap`, que tende a superestimar a latência). A busca a partir do celular não encontrou o simulador ONVIF do PC nesta rede (o multicast do Wi-Fi não chegou ao PC, e no Windows a porta UDP 3702 do pedido direto é do serviço de descoberta do sistema); por isso o tempo de busca foi medido com a câmera real.
 
+## Medições (Yoosee e reserva UDP, 2026-11-29)
+
+Feitas na spec `compat-yoosee`, só no desktop. Máquina: a mesma das medições de 2026-11-24 (Windows 11, build release). Câmera falsa só UDP rodando direto no Windows (`test-camera/mediamtx-udp-windows.yml`, `rtsp://127.0.0.1:8557/onvif1`, H.264 720p com quadro-chave a cada 1 s, repassado da câmera falsa do Docker), simulador ONVIF na porta 5000. Ela responde 461 ao `SETUP` por TCP, então toda primeira abertura passa pela tentativa TCP recusada e depois pelo UDP.
+
+| Item | Resultado | Meta |
+| --- | --- | --- |
+| Primeira imagem, primeira abertura no processo (TCP recusado, depois UDP; 2 conexões RTSP por abertura) | 0,44 a 1,35 s, mediana 1,09 s (12 aberturas em processos novos, fase aleatória em relação ao quadro-chave); 0,51 a 0,72 s em outras 12 sem fase aleatória | até 2 s, sem contar a espera pelo quadro-chave da câmera |
+| Primeira imagem ao reabrir, já pelo UDP lembrado (1 conexão RTSP por abertura) | 0,45 a 1,20 s, mediana 0,70 s (12 aberturas, fase aleatória) | |
+| Referência: câmera falsa por TCP (`/h264`), mesmo método | 0,60 a 1,38 s, mediana 1,04 s (8 aberturas, fase aleatória) | |
+| Latência por UDP (relógio na imagem contra o relógio do sistema) | 0,06 a 0,08 s (8 amostras) | até 1 s |
+| Consulta ONVIF só com o IP, achando a porta 5000 | cerca de 0,07 s, com serviços HTTP sem ONVIF ocupando as portas 80 e 8080 da máquina | |
+
+Método: UI Automation sobre o app, com o mouse sobre a linha da câmera (prepara o decodificador, como num clique) e a abertura pela acessibilidade. A partir dela, capturas do centro da janela a cada ~17 ms; o valor é a primeira captura com o padrão colorido da câmera. A contagem de conexões vem das conexões TCP novas com a porta 8557 (inclusive em `TIME_WAIT`). A espera pelo quadro-chave (0 a 1 s) domina a variação: o custo da tentativa TCP recusada fica abaixo dela e não aparece separado (mínimos de 0,44 e 0,45 s com e sem a tentativa). Latência: captura da janela com a hora UTC do sistema anotada logo antes e logo depois; a diferença de relógio entre o contêiner que gera a imagem e o Windows, medida por `docker exec date`, foi de 0 a 15 ms (ida e volta de 218 a 264 ms). Incerteza: cerca de ±0,12 s. A imagem passa por um repasse a mais (câmera do Docker → MediaMTX nativo), incluído na latência.
+
+Limites: a câmera falsa está na própria máquina (`127.0.0.1`), então o UDP não passou pela rede nem pelo firewall do Windows. O celular não foi medido nesta data (o aparelho estava com a tela bloqueada, com bloqueio seguro, e o agente não desbloqueia), e nenhuma Yoosee real foi testada.
+
 ## Desenvolver (desktop)
 
 Pré-requisitos no Windows: Rust (rustup; a versão vem de `desktop/rust-toolchain.toml`), Build Tools do Visual Studio, LLVM (libclang) e Docker para a câmera falsa.
