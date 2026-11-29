@@ -557,6 +557,12 @@ fn session(
     if let Err(e) = open::find_stream_info(&mut input) {
         return after_play(e);
     }
+    // Interrompida pela parada, a análise dos streams pode voltar como
+    // concluída: sem esta checagem, a sessão prepararia o decodificador (e o
+    // dispositivo de hardware) antes de ver a parada no laço de leitura.
+    if stop.load(Ordering::SeqCst) {
+        return SessionEnd::Stopped;
+    }
 
     let video = |failure| lost(Phase::AwaitingVideo, Failure::Stream(failure));
     let Some(stream) = input.streams().best(ff::media::Type::Video) else {
@@ -1223,18 +1229,19 @@ mod tests {
             url: parsed.with_credentials(None, None),
             display_url: parsed.to_string(),
         };
+        // Instante tomado na thread do player, como no teste de parada abaixo.
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
         let mut handle = player.start(
             request,
             Box::new(move |e| {
-                let _ = tx.lock().unwrap().send(e);
+                let _ = tx.lock().unwrap().send((e, Instant::now()));
             }),
         );
         let until = Instant::now() + NO_PACKET_TIMEOUT + Duration::from_secs(4);
         let mut states = vec![];
         while let Some(left) = until.checked_duration_since(Instant::now()) {
-            if let Ok(PlayerEvent::State(s)) = rx.recv_timeout(left) {
+            if let Ok((PlayerEvent::State(s), _)) = rx.recv_timeout(left) {
                 states.push(s);
             }
         }
@@ -1246,16 +1253,17 @@ mod tests {
         // Parar continua encerrando em até 1 s.
         let t = Instant::now();
         handle.stop();
-        let mut stopped = false;
-        while let Ok(e) = rx.recv_timeout(Duration::from_secs(1)) {
-            if e == PlayerEvent::State(PlayerState::Stopped) {
-                stopped = true;
-                break;
+        let stopped_at = loop {
+            match rx.recv_timeout(Duration::from_secs(10)) {
+                Ok((PlayerEvent::State(PlayerState::Stopped), at)) => break at,
+                Ok(_) => {}
+                Err(_) => panic!("não parou"),
             }
-        }
+        };
         assert!(
-            stopped && t.elapsed() < Duration::from_secs(1),
-            "não parou em 1 s"
+            stopped_at - t < Duration::from_secs(1),
+            "não parou em 1 s: {:?}",
+            stopped_at - t
         );
     }
 
@@ -1303,12 +1311,15 @@ mod tests {
             url: parsed.with_credentials(None, None),
             display_url: parsed.to_string(),
         };
+        // O instante do `Stopped` é tomado na thread do player, quando ele
+        // emite o evento: a garantia de 1 s é da parada, não da entrega do
+        // evento à thread do teste, que concorre com os demais testes.
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
         let mut handle = logging_player().start(
             request,
             Box::new(move |e| {
-                let _ = tx.lock().unwrap().send(e);
+                let _ = tx.lock().unwrap().send((e, Instant::now()));
             }),
         );
         // Espera o PLAY por TCP: o player está no prazo dos 5 s.
@@ -1320,15 +1331,18 @@ mod tests {
         thread::sleep(Duration::from_millis(300));
         let t = Instant::now();
         handle.stop();
-        let mut stopped = false;
-        while let Ok(e) = rx.recv_timeout(Duration::from_secs(1)) {
-            if e == PlayerEvent::State(PlayerState::Stopped) {
-                stopped = true;
-                break;
+        let stopped_at = loop {
+            match rx.recv_timeout(Duration::from_secs(10)) {
+                Ok((PlayerEvent::State(PlayerState::Stopped), at)) => break at,
+                Ok(_) => {}
+                Err(_) => panic!("não parou"),
             }
-        }
-        assert!(stopped, "não parou em 1 s");
-        assert!(t.elapsed() < Duration::from_secs(1));
+        };
+        assert!(
+            stopped_at - t < Duration::from_secs(1),
+            "não parou em 1 s: {:?}",
+            stopped_at - t
+        );
         assert!(
             !log.lock().unwrap().contains(&"SETUP udp".to_string()),
             "parar não inicia a reserva"
