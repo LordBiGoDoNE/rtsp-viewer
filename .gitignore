@@ -26,6 +26,7 @@ android/.idea/
 
 # FFmpeg baixado ou compilado localmente
 third_party/ffmpeg/
+third_party/mediamtx/
 
 # Saídas locais (gravações, snapshots, medições)
 recordings/
