@@ -99,8 +99,9 @@ o teste com uma câmera dele.
   - `RtspMediaSource.RtspPlaybackException` ou erro de status RTSP no
     `SETUP`;
   - nenhum dado em 5 s depois do `PLAY`.
-  - Sem `force`, o Media3 usa UDP e, se nada chegar, ele mesmo volta ao TCP
-    depois do prazo dele; o app não depende disso.
+  - Sem `force`, o Media3 usa UDP e volta sozinho ao TCP, na mesma tentativa,
+    com 461 no `SETUP` por UDP ou sem pacote UDP no prazo dele. O app não
+    depende disso, mas mostra e lembra o transporte efetivo (abaixo).
 - **Sem reserva:** as mesmas exceções do desktop. A decisão é uma função pura
   (`shouldTryUdp`), com testes JVM.
 - **Memória:** a mesma do desktop, em memória, no `AppContainer` durante a
@@ -132,6 +133,25 @@ o teste com uma câmera dele.
   - **Conexão:** a timeline da sessão (resposta ao `DESCRIBE`) marca a
     conexão. Os 5 s contam daí, o que é poucos milissegundos antes do `PLAY`.
     Falha de conexão nunca dá esse sinal, então não dispara a reserva.
+    - O `RtspMediaSource` (1.11) publica antes, no `prepare`, uma timeline
+      provisória (`Window.isPlaceholder`); ela é ignorada. Sem isso, uma
+      câmera lenta para responder ao `DESCRIBE` (mais de 5 s) trocava de
+      transporte sem ter conectado (revisão do grupo 3, visto no celular).
+  - **Transporte efetivo (revisão do grupo 3, 2026-11-29):**
+    - Escolha: detectar a volta interna do Media3 ao TCP, em vez de
+      impedi-la. O 461 ao `SETUP` por UDP não tem opção de configuração, e um
+      prazo maior só no UDP mudaria também a detecção de queda no meio do
+      vídeo.
+    - Como: no 1.11, o `RtspClient` só conecta no `start()` e no
+      `retryWithRtpTcp()`. Na tentativa UDP, uma segunda conexão RTSP pelo
+      `RtspSockets` é a volta ao TCP: o motor avisa o controlador, e
+      "Informações" e a memória passam a dizer TCP.
+    - A volta interna já tentou os dois transportes: conta como a troca da
+      abertura, e a falha seguinte segue a reconexão normal.
+    - Limite: depende de como o `RtspClient` do 1.11 abre conexões; o teste
+      instrumentado com 461 ao UDP cobre a regressão ao atualizar o Media3.
+  - **Conexão fechada no `SETUP`:** no 1.11 ela não chega ao player como erro
+    (visto no celular); a troca vem da espera de 5 s sem dados.
   - **Dados:** a entrada de bytes no app (`TrafficStats` do próprio UID, mais
     de 4 KB desde a conexão) marca a chegada de dados, nos dois transportes.
     O buffer do Media3 não serve: ele descarta as amostras até o primeiro

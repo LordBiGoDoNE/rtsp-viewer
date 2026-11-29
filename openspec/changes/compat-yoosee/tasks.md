@@ -76,8 +76,9 @@ sim. Merges dependem da aprovação do pacote final.
 - [x] 3.3 Memória do transporte no `AppContainer` e linha "Transporte" em
   "Informações", com teste de UI.
 - [ ] 3.4 Testes instrumentados contra a câmera falsa só UDP:
-  - no celular;
-  - no emulador do `android-device`, se o UDP atravessar o NAT do emulador
+  - [x] no celular (2026-11-29, SM-A566E: `ReservaUdpTest` e
+    `Media3EngineTest` verdes, com o MediaMTX só UDP nativo e `udpVideo`);
+  - [ ] no emulador do `android-device`, se o UDP atravessar o NAT do emulador
     (D4); senão, só no celular, com a decisão registrada no design.
   - O CI sobe o `mediamtx-udp`.
 - [x] 3.5 ADR 0006 com a reserva UDP do Android.

@@ -98,9 +98,18 @@ escopo do desktop: cadastro, visualização e ONVIF.
     RTSP no `SETUP` que não seja 401/403/404, ou conexão fechada pela câmera);
   - ou nenhum dado em 5 s depois da conexão.
 - **Sinais:**
-  - a conexão é a timeline da sessão (resposta ao `DESCRIBE`);
+  - a conexão é a timeline da sessão (resposta ao `DESCRIBE`), ignorando a
+    timeline provisória (`Window.isPlaceholder`) que o `RtspMediaSource`
+    publica no `prepare`, antes de conectar;
   - os dados são bytes recebidos pelo app (`TrafficStats` do próprio UID),
     porque o Media3 descarta as amostras até o primeiro quadro-chave.
+- **Transporte efetivo (revisão do grupo 3, 2026-11-29):** sem `force`, o
+  Media3 1.11 volta sozinho ao TCP na mesma tentativa (461 no `SETUP` por UDP,
+  ou nenhum pacote UDP no prazo dele). Essa volta não é impedida (o 461 não
+  tem opção de configuração); é detectada: ela abre uma segunda conexão RTSP
+  pelo `RtspSockets`, o único outro caminho de conexão do `RtspClient` além do
+  `start()`. A tela, a memória e a decisão de troca usam o transporte efetivo,
+  e a volta interna conta como a troca da abertura.
 - **Memória:** o transporte que deu o primeiro quadro fica num
   `TransportMemory` do `AppContainer`, por URL sem credenciais, durante a vida
   do processo. Nada vai para disco.

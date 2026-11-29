@@ -1,6 +1,8 @@
 package rtspviewer.app.player
 
 import android.graphics.SurfaceTexture
+import android.net.TrafficStats
+import android.os.Process
 import android.view.Surface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -8,7 +10,9 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +60,16 @@ class ReservaUdpTest {
     private lateinit var memory: TransportMemory
     private lateinit var controller: PlayerController
     private lateinit var texture: SurfaceTexture
+    private val servers = Collections.synchronizedList(mutableListOf<ServerSocket>())
+
+    /**
+     * Bytes recebidos que o motor vê. Com a câmera de verdade, o padrão
+     * (`TrafficStats` do UID). Com o servidor falso, os bytes que ele mandou:
+     * o contador do UID também soma o tráfego que sobra do teste anterior
+     * (vídeo ainda chegando), e a espera de 5 s veria "dados" que não vieram
+     * do servidor.
+     */
+    @Volatile private var rx: () -> Long = { TrafficStats.getUidRxBytes(Process.myUid()) }
 
     /** Registra os transportes tentados e os sinais de conexão e dados. */
     private class Recording(private val real: Media3Engine) : VideoEngine {
@@ -77,6 +91,16 @@ class ReservaUdpTest {
                         signals += "dados $transport"
                         listener.onData()
                     }
+
+                    override fun onTransport(transport: Transport) {
+                        signals += "transporte $transport"
+                        listener.onTransport(transport)
+                    }
+
+                    override fun onFailure(error: StreamError, transportSuspect: Boolean) {
+                        signals += "falha $transport: $error"
+                        listener.onFailure(error, transportSuspect)
+                    }
                 },
             )
         }
@@ -90,7 +114,7 @@ class ReservaUdpTest {
         memory = TransportMemory()
         instrumentation.runOnMainSync {
             texture = SurfaceTexture(0)
-            engine = Recording(Media3Engine(instrumentation.targetContext).apply { setSurface(Surface(texture)) })
+            engine = Recording(Media3Engine(instrumentation.targetContext) { rx() }.apply { setSurface(Surface(texture)) })
             controller = PlayerController(engine, scope, memory)
         }
     }
@@ -102,6 +126,7 @@ class ReservaUdpTest {
             texture.release()
         }
         scope.cancel()
+        servers.forEach { runCatching { it.close() } }
     }
 
     private fun request(url: String, user: String? = null, pass: String? = null): StreamRequest {
@@ -113,6 +138,15 @@ class ReservaUdpTest {
 
     private fun <T> espera(ms: Long, bloco: suspend () -> T): T = runBlocking { withTimeout(ms) { bloco() } }
 
+    /** Espera [cond] por até [ms]; senão falha com [msg] (o estado observado). */
+    private fun esperaAte(ms: Long, msg: () -> String, cond: () -> Boolean) {
+        val fim = System.nanoTime() + ms * 1_000_000
+        while (!cond()) {
+            if (System.nanoTime() > fim) throw AssertionError("${ms} ms sem a condição: ${msg()}")
+            Thread.sleep(20)
+        }
+    }
+
     private fun reconectandoOuFalha() = espera(20_000) {
         controller.state.first { it is PlayerState.Reconnecting || it is PlayerState.Failed }
     }
@@ -121,58 +155,75 @@ class ReservaUdpTest {
 
     private enum class TcpSetup { AcceptSilent, Close }
 
-    /** Servidor RTSP mínimo em 127.0.0.1; devolve a URL e os pedidos recebidos. */
-    private fun fakeRtsp(mode: TcpSetup): Pair<String, List<String>> {
-        val server = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
+    /**
+     * Servidor RTSP mínimo em 127.0.0.1; devolve a URL e o registro das
+     * conexões e dos pedidos. O `SETUP` por UDP recebe 461. Com
+     * [describeDelayMs], a resposta ao `DESCRIBE` demora (câmera lenta).
+     */
+    private fun fakeRtsp(mode: TcpSetup, describeDelayMs: Long = 0): Pair<String, List<String>> {
+        // No Android, `getLoopbackAddress()` é o `::1`; a URL usa o IPv4.
+        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).also { servers += it }
         val url = "rtsp://127.0.0.1:${server.localPort}/x"
         val log = Collections.synchronizedList(mutableListOf<String>())
+        val sent = AtomicLong()
+        rx = { sent.get() }
         thread(isDaemon = true) {
             while (true) {
                 val conn = runCatching { server.accept() }.getOrNull() ?: return@thread
+                log += "conexão"
                 thread(isDaemon = true) {
-                    conn.use { c ->
-                        val reader = BufferedReader(InputStreamReader(c.getInputStream(), Charsets.ISO_8859_1))
-                        val out = c.getOutputStream()
-                        while (true) {
-                            val head = mutableListOf<String>()
-                            while (true) {
-                                val line = reader.readLine() ?: return@thread
-                                if (line.isEmpty()) break
-                                head += line
-                            }
-                            val method = head.first().substringBefore(' ')
-                            fun header(name: String) =
-                                head.firstOrNull { it.startsWith("$name:", ignoreCase = true) }?.substringAfter(':')?.trim().orEmpty()
-                            val cseq = header("CSeq")
-                            val tcp = header("Transport").contains("TCP")
-                            log += if (method == "SETUP") "SETUP ${if (tcp) "tcp" else "udp"}" else method
-                            val reply = when {
-                                method == "OPTIONS" ->
-                                    "RTSP/1.0 200 OK\r\nCSeq: $cseq\r\nPublic: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN, GET_PARAMETER\r\n\r\n"
-                                method == "DESCRIBE" -> {
-                                    val sdp = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=falsa\r\nc=IN IP4 0.0.0.0\r\nt=0 0\r\n" +
-                                        "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n" +
-                                        "a=fmtp:96 packetization-mode=1;profile-level-id=42A01E;sprop-parameter-sets=Z0IACpZTBYmI,aMljiA==\r\n" +
-                                        "a=control:trackID=0\r\n"
-                                    "RTSP/1.0 200 OK\r\nCSeq: $cseq\r\nContent-Base: $url/\r\nContent-Type: application/sdp\r\n" +
-                                        "Content-Length: ${sdp.length}\r\n\r\n$sdp"
-                                }
-                                method == "SETUP" && tcp && mode == TcpSetup.Close -> return@thread
-                                method == "SETUP" && tcp ->
-                                    "RTSP/1.0 200 OK\r\nCSeq: $cseq\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\nSession: 1234;timeout=60\r\n\r\n"
-                                method == "SETUP" -> "RTSP/1.0 461 Unsupported Transport\r\nCSeq: $cseq\r\n\r\n"
-                                method == "PLAY" ->
-                                    "RTSP/1.0 200 OK\r\nCSeq: $cseq\r\nSession: 1234\r\nRange: npt=0.000-\r\n\r\n"
-                                else -> "RTSP/1.0 200 OK\r\nCSeq: $cseq\r\nSession: 1234\r\n\r\n"
-                            }
-                            out.write(reply.toByteArray(Charsets.ISO_8859_1))
-                            out.flush()
-                        }
-                    }
+                    // Exceção solta numa thread derruba o processo de teste.
+                    runCatching { atende(conn, mode, describeDelayMs, url, log, sent) }
                 }
             }
         }
         return url to log
+    }
+
+    private fun atende(conn: Socket, mode: TcpSetup, describeDelayMs: Long, url: String, log: MutableList<String>, sent: AtomicLong) {
+        conn.use { c ->
+            val reader = BufferedReader(InputStreamReader(c.getInputStream(), Charsets.ISO_8859_1))
+            val out = c.getOutputStream()
+            while (true) {
+                val head = mutableListOf<String>()
+                while (true) {
+                    val line = reader.readLine() ?: return
+                    if (line.isEmpty()) break
+                    head += line
+                }
+                val method = head.first().substringBefore(' ')
+                fun header(name: String) =
+                    head.firstOrNull { it.startsWith("$name:", ignoreCase = true) }?.substringAfter(':')?.trim().orEmpty()
+                val cseq = header("CSeq")
+                val tcp = header("Transport").contains("TCP")
+                log += if (method == "SETUP") "SETUP ${if (tcp) "tcp" else "udp"}" else method
+                val reply = when {
+                    method == "OPTIONS" ->
+                        "RTSP/1.0 200 OK\r\nCSeq: $cseq\r\nPublic: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN, GET_PARAMETER\r\n\r\n"
+                    method == "DESCRIBE" -> {
+                        if (describeDelayMs > 0) Thread.sleep(describeDelayMs)
+                        log += "DESCRIBE respondido"
+                        val sdp = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=falsa\r\nc=IN IP4 0.0.0.0\r\nt=0 0\r\n" +
+                            "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n" +
+                            "a=fmtp:96 packetization-mode=1;profile-level-id=42A01E;sprop-parameter-sets=Z0IACpZTBYmI,aMljiA==\r\n" +
+                            "a=control:trackID=0\r\n"
+                        "RTSP/1.0 200 OK\r\nCSeq: $cseq\r\nContent-Base: $url/\r\nContent-Type: application/sdp\r\n" +
+                            "Content-Length: ${sdp.length}\r\n\r\n$sdp"
+                    }
+                    method == "SETUP" && tcp && mode == TcpSetup.Close -> return
+                    method == "SETUP" && tcp ->
+                        "RTSP/1.0 200 OK\r\nCSeq: $cseq\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\nSession: 1234;timeout=60\r\n\r\n"
+                    method == "SETUP" -> "RTSP/1.0 461 Unsupported Transport\r\nCSeq: $cseq\r\n\r\n"
+                    method == "PLAY" ->
+                        "RTSP/1.0 200 OK\r\nCSeq: $cseq\r\nSession: 1234\r\nRange: npt=0.000-\r\n\r\n"
+                    else -> "RTSP/1.0 200 OK\r\nCSeq: $cseq\r\nSession: 1234\r\n\r\n"
+                }
+                val bytes = reply.toByteArray(Charsets.ISO_8859_1)
+                out.write(bytes)
+                out.flush()
+                sent.addAndGet(bytes.size.toLong())
+            }
+        }
     }
 
     @Test
@@ -182,7 +233,7 @@ class ReservaUdpTest {
         abre(request(url))
         val s = reconectandoOuFalha()
         val segundos = (System.nanoTime() - inicio) / 1e9
-        assertEquals(s.toString(), listOf(Transport.Tcp, Transport.Udp), engine.transports.toList())
+        assertEquals("$s ${engine.signals} $log", listOf(Transport.Tcp, Transport.Udp), engine.transports.toList())
         assertTrue("o TCP chegou ao PLAY: $log", log.toList().windowed(2).any { it == listOf("SETUP tcp", "PLAY") })
         assertTrue("conectou: ${engine.signals}", "conectou Tcp" in engine.signals)
         assertFalse("sem dados: ${engine.signals}", "dados Tcp" in engine.signals)
@@ -191,14 +242,66 @@ class ReservaUdpTest {
     }
 
     @Test
-    fun conexaoFechadaNoSetupTcpTentaUdpNaHora() {
+    fun conexaoFechadaNoSetupTcpTentaUdp() {
+        // A conexão RTSP fechada no SETUP não chega ao player como erro no
+        // Media3 1.11 (visto no celular, 2026-11-29): quem troca é a espera
+        // de 5 s sem dados, contada da resposta ao DESCRIBE.
         val (url, log) = fakeRtsp(TcpSetup.Close)
         val inicio = System.nanoTime()
         abre(request(url))
-        espera(5_000) { while (engine.transports.size < 2) kotlinx.coroutines.delay(20) }
+        esperaAte(NO_DATA_TIMEOUT_MS + 3_000, { "${engine.transports} ${engine.signals} $log" }) { engine.transports.size >= 2 }
         val segundos = (System.nanoTime() - inicio) / 1e9
-        assertEquals(listOf(Transport.Tcp, Transport.Udp), engine.transports.toList())
-        assertTrue("sem esperar os 5 s: $segundos ($log)", segundos < 3.0)
+        assertEquals("${engine.signals} $log", listOf(Transport.Tcp, Transport.Udp), engine.transports.toList())
+        assertTrue("conectou: ${engine.signals}", "conectou Tcp" in engine.signals)
+        assertTrue("trocou em $segundos s ($log)", segundos < NO_DATA_TIMEOUT_MS / 1000.0 + 2)
+    }
+
+    @Test
+    fun cameraLentaNoDescribeNaoTrocaDeTransporteAntesDaResposta() {
+        // A câmera aceita o TCP e demora mais que os 5 s para responder ao
+        // DESCRIBE: ainda não há conexão RTSP, então não há troca.
+        val (url, log) = fakeRtsp(TcpSetup.AcceptSilent, describeDelayMs = 7_000)
+        abre(request(url))
+        Thread.sleep(6_500)
+        assertFalse("o DESCRIBE ainda não foi respondido: $log", "DESCRIBE respondido" in log)
+        assertEquals("sem troca antes do DESCRIBE: $log ${engine.signals}", listOf(Transport.Tcp), engine.transports.toList())
+        assertTrue("sem sinal de conexão antes do DESCRIBE: ${engine.signals}", engine.signals.isEmpty())
+        assertEquals(PlayerState.Connecting, controller.state.value)
+    }
+
+    @Test
+    fun udpRecusadoComVoltaDoMedia3AoTcpContaComoTcp() {
+        // Transporte lembrado UDP; a câmera responde 461 ao SETUP por UDP e o
+        // Media3 volta sozinho ao TCP, numa conexão nova, na mesma tentativa.
+        val (url, log) = fakeRtsp(TcpSetup.AcceptSilent)
+        val req = request(url)
+        memory.remember(req.displayUrl, Transport.Udp)
+        abre(req)
+        esperaAte(4_000, { "${engine.signals} $log" }) {
+            "transporte Tcp" in engine.signals && log.toList().windowed(2).any { it == listOf("SETUP tcp", "PLAY") }
+        }
+        assertEquals("ainda na tentativa UDP do controlador", listOf(Transport.Udp), engine.transports.toList())
+        assertEquals("duas conexões: $log", 2, log.count { it == "conexão" })
+        // Sem dados no TCP: a abertura já tentou os dois transportes.
+        val s = reconectandoOuFalha()
+        assertTrue(s.toString(), s is PlayerState.Reconnecting)
+        assertEquals("${engine.signals} $log", listOf(Transport.Udp), engine.transports.toList())
+    }
+
+    @Test
+    fun cameraTcpComUdpLembradoMostraELembraOTransporteEfetivo() {
+        // UDP lembrado numa câmera que aceita TCP: se o RTP por UDP não chega
+        // (Docker Desktop, NAT do emulador), o Media3 ou o controlador voltam
+        // ao TCP; a tela e a memória dizem o transporte que tocou.
+        assumeTrue("defina -e rtspBase rtsp://<host>:8554", base != null)
+        val req = request("$base/h264")
+        memory.remember(req.displayUrl, Transport.Udp)
+        abre(req)
+        espera(15_000) { controller.state.first { it == PlayerState.Playing } }
+        val info = espera(5_000) { controller.info.first { it != null }!! }
+        val tocou = if ("transporte Tcp" in engine.signals || engine.transports.last() == Transport.Tcp) Transport.Tcp else Transport.Udp
+        assertEquals("${engine.signals} ${engine.transports}", tocou, info.transport)
+        assertEquals(tocou, memory[req.displayUrl])
     }
 
     // Câmera falsa só UDP (mediamtx-udp).

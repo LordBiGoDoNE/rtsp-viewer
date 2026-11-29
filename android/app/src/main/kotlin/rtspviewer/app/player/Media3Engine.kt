@@ -36,6 +36,11 @@ import rtspviewer.core.domain.ConnectionUrl
  * próprio UID). Serve para saber se chegam dados depois da conexão, nos dois
  * transportes, mesmo antes do primeiro quadro-chave: o Media3 descarta as
  * amostras até ele, então o buffer não serve de sinal com GOP longo.
+ *
+ * Transporte efetivo: na tentativa UDP, o Media3 1.11 volta sozinho ao TCP
+ * (461 no `SETUP` por UDP, ou nenhum pacote UDP no prazo dele). A volta abre
+ * uma segunda conexão RTSP ([RtspSockets]); o motor avisa
+ * [VideoEngine.Listener.onTransport] e o [StreamInfo] passa a dizer TCP.
  */
 @OptIn(UnstableApi::class)
 class Media3Engine(
@@ -47,6 +52,10 @@ class Media3Engine(
     private var dataWatch: DataWatch? = null
     private var surfaceView: SurfaceView? = null
     private var surface: Surface? = null
+    private val main = Handler(Looper.getMainLooper())
+
+    /** Marca da tentativa atual; avisos de tentativas antigas são ignorados. */
+    private var attempt: Any? = null
 
     /** Onde o vídeo é desenhado; pode mudar com a tela aberta (rotação, tela cheia). */
     fun setSurfaceView(view: SurfaceView?) {
@@ -64,7 +73,17 @@ class Media3Engine(
 
     override fun open(url: ConnectionUrl, transport: Transport, listener: VideoEngine.Listener) {
         close()
-        val net = RtspSockets(TIMEOUT_MS.toInt())
+        val token = Any()
+        val decoderEvents = DecoderEvents(listener, transport)
+        val net = RtspSockets(TIMEOUT_MS.toInt()) { count ->
+            if (transport == Transport.Udp && count == 2) {
+                main.post {
+                    if (attempt !== token) return@post
+                    listener.onTransport(Transport.Tcp)
+                    decoderEvents.useTransport(Transport.Tcp)
+                }
+            }
+        }
         val p = ExoPlayer.Builder(context, renderersFactory())
             .setLoadControl(loadControl())
             .setReleaseTimeoutMs(RELEASE_TIMEOUT_MS)
@@ -72,9 +91,9 @@ class Media3Engine(
         surfaceView?.let(p::setVideoSurfaceView) ?: surface?.let(p::setVideoSurface)
         val watch = DataWatch(rxBytes, listener)
         p.addListener(PlayerEvents(p, listener, watch))
-        p.addAnalyticsListener(DecoderEvents(listener, transport))
-        // Sem `force`, o Media3 começa pelo UDP e só volta ao TCP depois do
-        // prazo dele; o controlador troca antes, pelos próprios 5 s (D4).
+        p.addAnalyticsListener(decoderEvents)
+        // Sem `force`, o Media3 começa pelo UDP e pode voltar sozinho ao TCP
+        // (461 ou prazo dele); a volta é detectada pela segunda conexão (D4).
         val source = RtspMediaSource.Factory()
             .setForceUseRtpTcp(transport == Transport.Tcp)
             .setTimeoutMs(TIMEOUT_MS)
@@ -86,6 +105,7 @@ class Media3Engine(
         player = p
         sockets = net
         dataWatch = watch
+        attempt = token
     }
 
     /**
@@ -97,6 +117,7 @@ class Media3Engine(
     override fun close() {
         val p = player ?: return
         val net = sockets
+        attempt = null
         player = null
         sockets = null
         dataWatch?.stop()
@@ -129,9 +150,14 @@ class Media3Engine(
             }
         }
 
-        /** A timeline da sessão chega com a resposta ao `DESCRIBE`. */
+        /**
+         * A timeline da sessão chega com a resposta ao `DESCRIBE`. Antes, no
+         * `prepare`, o `RtspMediaSource` (1.11) publica uma timeline
+         * provisória (`Window.isPlaceholder`), ainda sem conexão: essa não conta.
+         */
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
             if (failed || reason != Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE || timeline.isEmpty) return
+            if (timeline.getWindow(0, Timeline.Window()).isPlaceholder) return
             if (watch.start()) listener.onConnected()
         }
 
@@ -159,10 +185,17 @@ class Media3Engine(
 
     private class DecoderEvents(
         private val listener: VideoEngine.Listener,
-        private val transport: Transport,
+        /** Transporte efetivo; muda para TCP se o Media3 voltar sozinho ao TCP. */
+        private var transport: Transport,
     ) : AnalyticsListener {
         private var decoder: String? = null
         private var format: Format? = null
+
+        /** O decoder pode ter subido com o formato do SDP antes da volta: republica. */
+        fun useTransport(effective: Transport) {
+            transport = effective
+            publish()
+        }
 
         override fun onVideoDecoderInitialized(
             eventTime: AnalyticsListener.EventTime,

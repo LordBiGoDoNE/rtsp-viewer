@@ -384,6 +384,36 @@ class PlayerControllerTest {
     }
 
     @Test
+    fun voltaDoMedia3AoTcpNaTentativaUdpLembraOTransporteEfetivo() = runTest {
+        val memory = TransportMemory().apply { remember("rtsp://h/onvif1", Transport.Udp) }
+        val e = FakeEngine()
+        val c = controller(e, memory)
+        c.start(udpRequest)
+        assertEquals(listOf(Transport.Udp), e.transports)
+        e.listener!!.onConnected()
+        e.listener!!.onTransport(Transport.Tcp)
+        e.listener!!.onInfo(info.copy(transport = Transport.Tcp))
+        e.listener!!.onPlaying()
+        assertEquals(PlayerState.Playing, c.state.value)
+        assertEquals(Transport.Tcp, memory["rtsp://h/onvif1"], "lembra o que tocou, não o pedido")
+        assertEquals(Transport.Tcp, c.info.value!!.transport)
+    }
+
+    @Test
+    fun voltaDoMedia3AoTcpContaComoATrocaDaAbertura() = runTest {
+        val memory = TransportMemory().apply { remember("rtsp://h/onvif1", Transport.Udp) }
+        val e = FakeEngine()
+        val c = controller(e, memory)
+        c.start(udpRequest)
+        e.listener!!.onConnected()
+        e.listener!!.onTransport(Transport.Tcp)
+        advanceTimeBy(NO_DATA_TIMEOUT_MS + 1)
+        runCurrent()
+        assertIs<PlayerState.Reconnecting>(c.state.value)
+        assertEquals(listOf(Transport.Udp), e.transports, "os dois transportes já foram tentados")
+    }
+
+    @Test
     fun pararDuranteAReservaEncerraEIgnoraEventosAtrasados() = runTest {
         val e = FakeEngine()
         val c = controller(e)
@@ -395,6 +425,7 @@ class PlayerControllerTest {
         assertEquals(PlayerState.Idle, c.state.value)
         assertEquals(false, e.isOpen)
         udp.onConnected()
+        udp.onTransport(Transport.Tcp)
         udp.onPlaying()
         tcp.onFailure(StreamError.Unreachable("atrasado"), transportSuspect = true)
         advanceTimeBy(NO_DATA_TIMEOUT_MS * 2)

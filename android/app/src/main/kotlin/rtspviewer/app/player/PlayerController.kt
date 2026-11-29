@@ -29,7 +29,7 @@ data class StreamInfo(
     /** Nome do decoder (`MediaCodec`). */
     val decoder: String,
     val hardware: Boolean,
-    /** Transporte do RTP da tentativa que está tocando. */
+    /** Transporte efetivo do RTP da tentativa que está tocando (não só o pedido). */
     val transport: Transport = Transport.Tcp,
 ) {
     /** "hardware (c2.qti.avc.decoder)" ou "software (c2.android.avc.decoder)". */
@@ -54,6 +54,12 @@ interface VideoEngine {
         /** Chegaram dados da câmera depois da conexão, antes mesmo do primeiro quadro. */
         fun onData() {}
 
+        /**
+         * O RTP passou a usar [transport] dentro da mesma tentativa: o Media3
+         * voltou sozinho do UDP para o TCP (design D4).
+         */
+        fun onTransport(transport: Transport) {}
+
         fun onPlaying()
 
         fun onInfo(info: StreamInfo)
@@ -77,7 +83,9 @@ interface VideoEngine {
  * tentativa falhar por transporte antes de chegar dado ([shouldTryUdp]), ou
  * se nenhum dado chegar em [NO_DATA_TIMEOUT_MS] depois da conexão, a mesma
  * abertura tenta o outro transporte uma vez, sem esperar. O transporte que
- * deu o primeiro quadro fica lembrado.
+ * deu o primeiro quadro fica lembrado: o efetivo, não o pedido. Se o Media3
+ * voltar sozinho do UDP para o TCP ([VideoEngine.Listener.onTransport]), a
+ * abertura já tentou os dois e a troca conta como feita.
  *
  * Primeiro quadro: com o decoder já pronto ([VideoEngine.Listener.onInfo]) e
  * nenhum quadro em [FIRST_FRAME_TIMEOUT_MS], a reprodução para com
@@ -108,8 +116,11 @@ class PlayerController(
     private var dataJob: Job? = null
     private var playingSince: Long? = null
 
-    /** Transporte da tentativa atual. */
+    /** Transporte pedido na tentativa atual. */
     private var transport = Transport.Tcp
+
+    /** Transporte efetivo da tentativa atual (o Media3 pode voltar sozinho ao TCP). */
+    private var effective = Transport.Tcp
 
     /** Esta abertura já trocou de transporte (a troca acontece uma vez). */
     private var switched = false
@@ -155,6 +166,7 @@ class PlayerController(
         val req = request ?: return
         val mySession = ++session
         this.transport = transport
+        effective = transport
         playingSince = null
         dataSeen = false
         engine.open(
@@ -177,13 +189,19 @@ class PlayerController(
                     dataArrived()
                 }
 
+                override fun onTransport(transport: Transport) {
+                    if (mySession != session || transport == effective) return
+                    effective = transport
+                    switched = true
+                }
+
                 override fun onPlaying() {
                     if (mySession != session) return
                     dataArrived()
                     cancelFirstFrameWait()
                     if (playingSince == null) {
                         playingSince = clock()
-                        transports.remember(req.displayUrl, transport)
+                        transports.remember(req.displayUrl, effective)
                     }
                     _state.value = PlayerState.Playing
                 }
