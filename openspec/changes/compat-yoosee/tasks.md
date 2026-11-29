@@ -101,8 +101,10 @@ sim. Merges dependem da aprovação do pacote final.
     `127.0.0.1`): primeira imagem 0,44 a 1,35 s com a tentativa TCP
     recusada, 0,45 a 1,20 s ao reabrir pelo UDP lembrado; latência 0,06 a
     0,08 s (README, "Medições (Yoosee e reserva UDP, 2026-11-29)");
-  - [ ] no celular: não medido em 2026-11-29, porque o aparelho estava com a
-    tela bloqueada (bloqueio seguro) e o agente não desbloqueia.
+  - [ ] no celular (2026-11-29, Galaxy A56, build `e2e`): primeira imagem
+    0,47 a 1,09 s com a tentativa TCP recusada (8 aberturas) e 0,91 s ao
+    reabrir (1 abertura). Falta a latência: o usuário voltou a usar o
+    celular antes dessa etapa.
 - [ ] 4.4 Ponta a ponta do agente no desktop e no celular:
   - cadastro só com o IP (porta 5000);
   - fabricante Yoosee;
@@ -116,4 +118,10 @@ sim. Merges dependem da aprovação do pacote final.
     senha inválidos." com 1 conexão e sem reconectar, também com o app
     recém-aberto; depois de reiniciar o app, de novo TCP e depois UDP, sem
     transporte no `cameras.json`;
-  - [ ] no celular: não verificado em 2026-11-29, pelo mesmo motivo do 4.3.
+  - [x] no celular (2026-11-29, Galaxy A56, build `e2e`, `uiautomator`):
+    só o IP do PC achou o ONVIF na porta 5000 e cadastrou `/onvif1`;
+    "Yoosee" no fim da lista de fabricantes, com a dica, montou `/onvif1`;
+    vídeo com "Transporte: UDP", também ao reabrir; `/h264` com
+    "Transporte: TCP"; senha errada deu "Usuário ou senha inválidos." sem
+    reconectar em 8 s. Não comprovado: que a reabertura começa pelo UDP
+    (a contagem de conexões pelo lado do celular só entrou depois).

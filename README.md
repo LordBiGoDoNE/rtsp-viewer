@@ -90,7 +90,7 @@ Método da latência: o celular tira a captura de tela (`screencap`) e anota a p
 
 ## Medições (Yoosee e reserva UDP, 2026-11-29)
 
-Feitas na spec `compat-yoosee`, só no desktop. Máquina: a mesma das medições de 2026-11-24 (Windows 11, build release). Câmera falsa só UDP rodando direto no Windows (`test-camera/mediamtx-udp-windows.yml`, `rtsp://127.0.0.1:8557/onvif1`, H.264 720p com quadro-chave a cada 1 s, repassado da câmera falsa do Docker), simulador ONVIF na porta 5000. Ela responde 461 ao `SETUP` por TCP, então toda primeira abertura passa pela tentativa TCP recusada e depois pelo UDP.
+Feitas na spec `compat-yoosee`. Desktop, máquina: a mesma das medições de 2026-11-24 (Windows 11, build release). Câmera falsa só UDP rodando direto no Windows (`test-camera/mediamtx-udp-windows.yml`, `rtsp://127.0.0.1:8557/onvif1`, H.264 720p com quadro-chave a cada 1 s, repassado da câmera falsa do Docker), simulador ONVIF na porta 5000. Ela responde 461 ao `SETUP` por TCP, então toda primeira abertura passa pela tentativa TCP recusada e depois pelo UDP.
 
 | Item | Resultado | Meta |
 | --- | --- | --- |
@@ -102,7 +102,18 @@ Feitas na spec `compat-yoosee`, só no desktop. Máquina: a mesma das medições
 
 Método: UI Automation sobre o app, com o mouse sobre a linha da câmera (prepara o decodificador, como num clique) e a abertura pela acessibilidade. A partir dela, capturas do centro da janela a cada ~17 ms; o valor é a primeira captura com o padrão colorido da câmera. A contagem de conexões vem das conexões TCP novas com a porta 8557 (inclusive em `TIME_WAIT`). A espera pelo quadro-chave (0 a 1 s) domina a variação: o custo da tentativa TCP recusada fica abaixo dela e não aparece separado (mínimos de 0,44 e 0,45 s com e sem a tentativa). Latência: captura da janela com a hora UTC do sistema anotada logo antes e logo depois; a diferença de relógio entre o contêiner que gera a imagem e o Windows, medida por `docker exec date`, foi de 0 a 15 ms (ida e volta de 218 a 264 ms). Incerteza: cerca de ±0,12 s. A imagem passa por um repasse a mais (câmera do Docker → MediaMTX nativo), incluído na latência.
 
-Limites: a câmera falsa está na própria máquina (`127.0.0.1`), então o UDP não passou pela rede nem pelo firewall do Windows. O celular não foi medido nesta data (o aparelho estava com a tela bloqueada, com bloqueio seguro, e o agente não desbloqueia), e nenhuma Yoosee real foi testada.
+Limites: a câmera falsa está na própria máquina (`127.0.0.1`), então o UDP não passou pela rede nem pelo firewall do Windows. Nenhuma Yoosee real foi testada.
+
+Celular (Galaxy A56, Android 17, build `e2e`, no Wi-Fi da LAN), com a mesma câmera só UDP e o simulador ONVIF no PC, pelo IP do PC na rede:
+
+| Item | Resultado | Meta |
+| --- | --- | --- |
+| Primeira imagem, primeira abertura depois de iniciar o app (TCP recusado, depois UDP) | 0,47 a 1,09 s, mediana 0,78 s (8 aberturas, cada uma depois de `am force-stop`, fase aleatória); 1,18 s na primeira abertura depois de instalar | até 2 s, sem contar a espera pelo quadro-chave da câmera |
+| Primeira imagem ao reabrir, já pelo UDP lembrado | 0,91 s (1 abertura) | |
+| Referência: câmera falsa por TCP (`/h264`) | 0,58 s (1 abertura) | |
+| Latência por UDP | não medida: o usuário voltou a usar o celular antes dessa etapa | até 1 s |
+
+Método no celular: um script no próprio aparelho faz o toque (`input tap`) e, em seguida, capturas brutas da tela (`screencap` sem PNG, uma a cada ~0,3 s), anotando a hora do celular antes de cada uma; o valor vai do fim do `input tap` até a primeira captura com o padrão colorido. Incerteza: o intervalo entre capturas (o valor pode estar até ~0,3 s acima do real). Nas duas últimas aberturas frias, as conexões TCP do celular com a porta 8557 (`/proc/net/tcp6`, inclusive em `TIME_WAIT`) mostraram 2 conexões por abertura, a tentativa TCP e a UDP.
 
 ## Desenvolver (desktop)
 
