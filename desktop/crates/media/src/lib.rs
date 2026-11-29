@@ -1,6 +1,9 @@
 //! Adaptador FFmpeg do rtsp-viewer: implementa a porta `StreamPlayer`.
 
+#[cfg(test)]
+mod fake_rtsp;
 mod hw;
+mod open;
 mod player;
 
 pub use player::{FfmpegPlayer, PlayerConfig};

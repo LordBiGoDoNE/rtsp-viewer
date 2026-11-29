@@ -1,19 +1,21 @@
 //! Player RTSP com FFmpeg: uma thread por stream, baixa latência, reconexão
 //! com espera crescente e entrega do quadro mais recente em RGBA.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use ffmpeg_next as ff;
 use rtsp_viewer_core::application::ports::{
     DecodeMode, PlaybackHandle, PlayerEvent, PlayerSink, PlayerState, StreamError, StreamInfo,
-    StreamPlayer, StreamRequest, VideoFrame,
+    StreamPlayer, StreamRequest, Transport, VideoFrame,
 };
 use rtsp_viewer_core::domain::{ReconnectPolicy, redact_credentials};
 
 use crate::hw::{self, HwDevice};
+use crate::open;
 
 #[derive(Debug, Clone)]
 pub struct PlayerConfig {
@@ -24,6 +26,9 @@ pub struct PlayerConfig {
     /// Falha de hardware simulada, só para testes.
     #[cfg(test)]
     fault: Option<HwFault>,
+    /// Transportes tentados, em ordem, só para testes.
+    #[cfg(test)]
+    attempts: Option<Arc<Mutex<Vec<Transport>>>>,
 }
 
 impl Default for PlayerConfig {
@@ -33,6 +38,8 @@ impl Default for PlayerConfig {
             socket_timeout: Duration::from_secs(5),
             #[cfg(test)]
             fault: None,
+            #[cfg(test)]
+            attempts: None,
         }
     }
 }
@@ -111,14 +118,170 @@ impl HwWatchdog {
     }
 }
 
+/// Prazo para o primeiro pacote de vídeo depois do `PLAY`. Sem pacote nesse
+/// prazo, a tentativa conta como falha de transporte (design D3).
+const NO_PACKET_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Fase de uma tentativa de conexão, que decide a reserva UDP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Conexão, `DESCRIBE` e `SETUP`: o `PLAY` ainda não foi pedido.
+    Setup,
+    /// Depois do `PLAY`, antes do primeiro pacote de vídeo.
+    AwaitingVideo,
+    /// Algum pacote de vídeo já chegou.
+    Streaming,
+}
+
+/// Por que uma tentativa falhou, antes de virar erro do domínio.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Failure {
+    /// Erro devolvido pelo FFmpeg.
+    Ffmpeg(ff::Error),
+    /// Nenhum pacote de vídeo em `NO_PACKET_TIMEOUT` depois do `PLAY`.
+    NoPackets,
+    /// Falha já traduzida, que não depende do transporte: sem vídeo, codec
+    /// não suportado.
+    Stream(StreamError),
+}
+
+impl Failure {
+    fn into_error(self) -> StreamError {
+        match self {
+            Failure::Ffmpeg(ff::Error::Eof) => {
+                StreamError::Unreachable("a câmera encerrou o stream".into())
+            }
+            Failure::Ffmpeg(e) => classify(&e),
+            Failure::NoPackets => StreamError::Unreachable(format!(
+                "nenhum pacote de vídeo em {} s",
+                NO_PACKET_TIMEOUT.as_secs()
+            )),
+            Failure::Stream(e) => e,
+        }
+    }
+}
+
+/// Erros de sistema que, na fase de `SETUP`, indicam transporte recusado:
+/// `EPROTONOSUPPORT` (o FFmpeg devolve quando a câmera responde 461
+/// "Unsupported Transport") e `ECONNRESET` (conexão derrubada pela câmera).
+/// No Windows, a rede também pode devolver os códigos do Winsock.
+#[cfg(windows)]
+const TRANSPORT_ERRNOS: [i32; 4] = [
+    ff::ffi::EPROTONOSUPPORT,
+    ff::ffi::ECONNRESET,
+    10043, // WSAEPROTONOSUPPORT
+    10054, // WSAECONNRESET
+];
+#[cfg(not(windows))]
+const TRANSPORT_ERRNOS: [i32; 2] = [ff::ffi::EPROTONOSUPPORT, ff::ffi::ECONNRESET];
+
+/// Decide se uma tentativa que falhou deve ser repetida, uma vez e sem
+/// espera, pelo outro transporte (design D3). A spec chama a decisão de
+/// `should_try_udp`; ela vale também para voltar ao TCP quando o transporte
+/// lembrado era UDP.
+///
+/// - Só falhas antes do primeiro pacote de vídeo contam.
+/// - No `SETUP`: status RTSP que não seja 401, 403 ou 404, como 461, ou a
+///   conexão fechada pela câmera. Falha de conexão TCP (porta fechada, câmera
+///   desligada) não: o RTSP usa TCP nos dois transportes, e o UDP não ajudaria.
+/// - Depois do `PLAY`: nenhum pacote em 5 s ou a conexão perdida, exceto
+///   autenticação, caminho inexistente, sem vídeo e codec não suportado.
+fn should_switch_transport(phase: Phase, failure: &Failure) -> bool {
+    use ff::Error as E;
+    match (phase, failure) {
+        (Phase::Streaming, _) | (_, Failure::Stream(_)) => false,
+        (Phase::Setup, Failure::NoPackets) => false,
+        (Phase::AwaitingVideo, Failure::NoPackets) => true,
+        (Phase::Setup, Failure::Ffmpeg(e)) => match e {
+            E::HttpBadRequest | E::HttpOther4xx | E::HttpServerError | E::InvalidData => true,
+            E::Eof => true,
+            E::Other { errno } => TRANSPORT_ERRNOS.contains(errno),
+            _ => false,
+        },
+        (Phase::AwaitingVideo, Failure::Ffmpeg(e)) => !matches!(
+            e,
+            E::Exit
+                | E::HttpUnauthorized
+                | E::HttpForbidden
+                | E::HttpNotFound
+                | E::StreamNotFound
+                | E::DecoderNotFound
+        ),
+    }
+}
+
+fn other(transport: Transport) -> Transport {
+    match transport {
+        Transport::Tcp => Transport::Udp,
+        Transport::Udp => Transport::Tcp,
+    }
+}
+
+/// Prazo do primeiro pacote de vídeo, consultado pelo callback de interrupção
+/// do FFmpeg. Guarda milissegundos desde `base`; `u64::MAX` é sem prazo.
+struct Deadline {
+    base: Instant,
+    at_ms: AtomicU64,
+}
+
+impl Deadline {
+    fn new() -> Self {
+        Self {
+            base: Instant::now(),
+            at_ms: AtomicU64::new(u64::MAX),
+        }
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        u64::try_from(self.base.elapsed().as_millis()).unwrap_or(u64::MAX - 1)
+    }
+
+    fn start(&self, after: Duration) {
+        let after = u64::try_from(after.as_millis()).unwrap_or(u64::MAX / 2);
+        self.at_ms
+            .store(self.elapsed_ms().saturating_add(after), Ordering::SeqCst);
+    }
+
+    fn clear(&self) {
+        self.at_ms.store(u64::MAX, Ordering::SeqCst);
+    }
+
+    fn expired(&self) -> bool {
+        let at = self.at_ms.load(Ordering::SeqCst);
+        at != u64::MAX && self.elapsed_ms() >= at
+    }
+}
+
+/// Transporte que deu o primeiro quadro, por câmera, chaveado pela URL sem
+/// credenciais. Vive só na memória do processo: nada vai para disco.
+#[derive(Debug, Clone, Default)]
+struct TransportMemory(Arc<Mutex<HashMap<String, Transport>>>);
+
+impl TransportMemory {
+    fn get(&self, key: &str) -> Option<Transport> {
+        self.0.lock().ok()?.get(key).copied()
+    }
+
+    fn remember(&self, key: &str, transport: Transport) {
+        if let Ok(mut map) = self.0.lock() {
+            map.insert(key.to_string(), transport);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FfmpegPlayer {
     config: PlayerConfig,
+    /// Compartilhada entre os clones: o app abre cada câmera pelo mesmo player.
+    transports: TransportMemory,
 }
 
 impl FfmpegPlayer {
     pub fn new(config: PlayerConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            transports: TransportMemory::default(),
+        }
     }
 }
 
@@ -127,11 +290,12 @@ impl StreamPlayer for FfmpegPlayer {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = stop.clone();
         let config = self.config.clone();
+        let transports = self.transports.clone();
         let sink = Arc::new(sink);
         let thread_sink = sink.clone();
         let spawned = thread::Builder::new()
             .name(format!("player-{}", request.camera_id))
-            .spawn(move || run(&request, &thread_sink, &thread_stop, &config));
+            .spawn(move || run(&request, &thread_sink, &thread_stop, &config, &transports));
         if let Err(e) = spawned {
             sink(PlayerEvent::State(PlayerState::Failed(StreamError::Other(
                 format!("não foi possível iniciar a reprodução: {e}"),
@@ -178,16 +342,24 @@ impl Drop for Handle {
 /// Como uma sessão de conexão terminou.
 enum SessionEnd {
     Stopped,
-    /// Fim do stream ou erro, com o tempo de reprodução efetiva.
+    /// Fim do stream ou erro, com a fase em que aconteceu e o tempo de
+    /// reprodução efetiva.
     Lost {
-        error: StreamError,
+        phase: Phase,
+        failure: Failure,
         played_for: Duration,
     },
     /// O caminho de hardware falhou; a sessão deve ser reaberta por software.
     HardwareFailed,
 }
 
-fn run(request: &StreamRequest, sink: &PlayerSink, stop: &Arc<AtomicBool>, config: &PlayerConfig) {
+fn run(
+    request: &StreamRequest,
+    sink: &PlayerSink,
+    stop: &Arc<AtomicBool>,
+    config: &PlayerConfig,
+    transports: &TransportMemory,
+) {
     if let Err(e) = crate::init() {
         sink(PlayerEvent::State(PlayerState::Failed(StreamError::Other(
             format!("FFmpeg não inicializou: {e}"),
@@ -198,9 +370,17 @@ fn run(request: &StreamRequest, sink: &PlayerSink, stop: &Arc<AtomicBool>, confi
     // Decidido por câmera: depois de uma falha de hardware, o resto da
     // reprodução desta câmera usa software.
     let mut hardware = config.hardware_decoding;
+    // Transporte que já entregou vídeo nesta reprodução: a reabertura por
+    // software, depois de falha de hardware, continua nele.
+    let mut keep: Option<Transport> = None;
     sink(PlayerEvent::State(PlayerState::Connecting));
     loop {
-        match session(request, sink, stop, config, hardware) {
+        let first = keep
+            .take()
+            .or_else(|| transports.get(&request.display_url))
+            .unwrap_or(Transport::Tcp);
+        let (end, used) = connect(request, sink, stop, config, transports, hardware, first);
+        match end {
             SessionEnd::Stopped => break,
             SessionEnd::HardwareFailed => {
                 if stop.load(Ordering::SeqCst) {
@@ -208,11 +388,17 @@ fn run(request: &StreamRequest, sink: &PlayerSink, stop: &Arc<AtomicBool>, confi
                 }
                 // Reabre na hora: não é falha de rede e só acontece uma vez.
                 hardware = false;
+                keep = Some(used);
             }
-            SessionEnd::Lost { error, played_for } => {
+            SessionEnd::Lost {
+                failure,
+                played_for,
+                ..
+            } => {
                 if stop.load(Ordering::SeqCst) {
                     break;
                 }
+                let error = failure.into_error();
                 if !error.is_retryable() {
                     sink(PlayerEvent::State(PlayerState::Failed(error)));
                     return;
@@ -244,15 +430,52 @@ fn sleep_unless_stopped(total: Duration, stop: &AtomicBool) -> bool {
     !stop.load(Ordering::SeqCst)
 }
 
-fn open_options(config: &PlayerConfig) -> ff::Dictionary<'static> {
+fn open_options(config: &PlayerConfig, transport: Transport) -> ff::Dictionary<'static> {
     let mut opts = ff::Dictionary::new();
-    opts.set("rtsp_transport", "tcp");
+    // `DESCRIBE` e `SETUP` na abertura; o `PLAY` é pedido depois (`open`).
+    opts.set("initial_pause", "1");
     opts.set("fflags", "nobuffer");
     opts.set("flags", "low_delay");
     opts.set("probesize", "262144");
     opts.set("analyzeduration", "300000");
     opts.set("timeout", &config.socket_timeout.as_micros().to_string());
+    match transport {
+        Transport::Tcp => opts.set("rtsp_transport", "tcp"),
+        Transport::Udp => {
+            opts.set("rtsp_transport", "udp");
+            // Fila de reordenação curta e espera de 100 ms por pacote fora de
+            // ordem: perda vira artefato, não atraso acumulado.
+            opts.set("reorder_queue_size", "128");
+            opts.set("max_delay", "100000");
+            // Buffer do socket para as rajadas de um quadro-chave 1080p.
+            opts.set("buffer_size", "2097152");
+        }
+    }
     opts
+}
+
+/// Uma abertura: o transporte `first` e, se ele falhar por transporte antes
+/// do primeiro pacote de vídeo, o outro, uma vez e sem espera (design D3).
+/// Devolve como terminou e o transporte da última tentativa.
+fn connect(
+    request: &StreamRequest,
+    sink: &PlayerSink,
+    stop: &Arc<AtomicBool>,
+    config: &PlayerConfig,
+    transports: &TransportMemory,
+    hardware: bool,
+    first: Transport,
+) -> (SessionEnd, Transport) {
+    match session(request, sink, stop, config, transports, hardware, first) {
+        SessionEnd::Lost {
+            phase, ref failure, ..
+        } if should_switch_transport(phase, failure) && !stop.load(Ordering::SeqCst) => {
+            let second = other(first);
+            let end = session(request, sink, stop, config, transports, hardware, second);
+            (end, second)
+        }
+        end => (end, first),
+    }
 }
 
 fn session(
@@ -260,36 +483,63 @@ fn session(
     sink: &PlayerSink,
     stop: &Arc<AtomicBool>,
     config: &PlayerConfig,
+    transports: &TransportMemory,
     hardware: bool,
+    transport: Transport,
 ) -> SessionEnd {
-    let lost = |error| SessionEnd::Lost {
-        error,
+    #[cfg(test)]
+    if let Some(log) = &config.attempts {
+        log.lock().unwrap().push(transport);
+    }
+    let lost = |phase, failure| SessionEnd::Lost {
+        phase,
+        failure,
         played_for: Duration::ZERO,
     };
+    let deadline = Arc::new(Deadline::new());
     let interrupt_stop = stop.clone();
-    let opened = ff::format::input_with_interrupt_and_dictionary(
+    let interrupt_deadline = deadline.clone();
+    let opened = open::open_paused(
         request.url.expose(),
-        move || interrupt_stop.load(Ordering::SeqCst),
-        open_options(config),
+        move || interrupt_stop.load(Ordering::SeqCst) || interrupt_deadline.expired(),
+        open_options(config, transport),
     );
     let mut input = match opened {
         Ok(i) => i,
         Err(_) if stop.load(Ordering::SeqCst) => return SessionEnd::Stopped,
-        Err(e) => return lost(classify(&e)),
+        Err(e) => return lost(Phase::Setup, Failure::Ffmpeg(e)),
     };
 
+    // O prazo do primeiro pacote começa com o `PLAY`. Esgotado, o callback de
+    // interrupção faz o FFmpeg desistir da leitura em andamento.
+    deadline.start(NO_PACKET_TIMEOUT);
+    let after_play = |e: ff::Error| {
+        if stop.load(Ordering::SeqCst) {
+            SessionEnd::Stopped
+        } else {
+            lost(Phase::AwaitingVideo, failure_of(e, &deadline))
+        }
+    };
+    if let Err(e) = input.play() {
+        return after_play(e);
+    }
+    if let Err(e) = open::find_stream_info(&mut input) {
+        return after_play(e);
+    }
+
+    let video = |failure| lost(Phase::AwaitingVideo, Failure::Stream(failure));
     let Some(stream) = input.streams().best(ff::media::Type::Video) else {
-        return lost(StreamError::NoVideo);
+        return video(StreamError::NoVideo);
     };
     let stream_index = stream.index();
     let parameters = stream.parameters();
     let codec_id = parameters.id();
     if ff::decoder::find(codec_id).is_none() {
-        return lost(StreamError::UnsupportedCodec(codec_name(codec_id)));
+        return video(StreamError::UnsupportedCodec(codec_name(codec_id)));
     }
     let mut ctx = match ff::codec::context::Context::from_parameters(parameters) {
         Ok(c) => c,
-        Err(e) => return lost(StreamError::Other(redact(&e))),
+        Err(e) => return video(StreamError::Other(redact(&e))),
     };
     let device: Option<HwDevice> = if hardware {
         hw::attach(&mut ctx, codec_id)
@@ -313,7 +563,7 @@ fn session(
         // novo por software antes de dar o codec como não suportado.
         Err(_) if device.is_some() => return SessionEnd::HardwareFailed,
         Err(e) => {
-            return lost(StreamError::UnsupportedCodec(format!(
+            return video(StreamError::UnsupportedCodec(format!(
                 "{} ({})",
                 codec_name(codec_id),
                 redact(&e)
@@ -327,6 +577,7 @@ fn session(
     // Vigilância do hardware: sem quadro dentro do prazo ou com cópias da GPU
     // falhando em sequência, a sessão volta para software.
     let mut watchdog = HwWatchdog::default();
+    let mut phase = Phase::AwaitingVideo;
 
     loop {
         if stop.load(Ordering::SeqCst) {
@@ -338,25 +589,21 @@ fn session(
         let mut packet = ff::Packet::empty();
         match packet.read(&mut input) {
             Ok(()) => {}
-            Err(ff::Error::Exit) => return SessionEnd::Stopped,
-            Err(ff::Error::Eof) => {
-                return SessionEnd::Lost {
-                    error: StreamError::Unreachable("a câmera encerrou o stream".into()),
-                    played_for: played(playing_since),
-                };
-            }
+            Err(_) if stop.load(Ordering::SeqCst) => return SessionEnd::Stopped,
             Err(e) => {
-                if stop.load(Ordering::SeqCst) {
-                    return SessionEnd::Stopped;
-                }
                 return SessionEnd::Lost {
-                    error: classify(&e),
+                    phase,
+                    failure: failure_of(e, &deadline),
                     played_for: played(playing_since),
                 };
             }
         }
         if packet.stream() != stream_index {
             continue;
+        }
+        if phase != Phase::Streaming {
+            phase = Phase::Streaming;
+            deadline.clear();
         }
         // Pacote corrompido não derruba a sessão: o decodificador se recupera
         // no próximo quadro-chave.
@@ -396,6 +643,7 @@ fn session(
             watchdog.on_frame();
             if playing_since.is_none() {
                 playing_since = Some(Instant::now());
+                transports.remember(&request.display_url, transport);
                 sink(PlayerEvent::Info(StreamInfo {
                     codec: codec_name(codec_id),
                     width: rgba.width,
@@ -404,11 +652,22 @@ fn session(
                         (Some(d), true) => DecodeMode::Hardware(d.api.to_string()),
                         _ => DecodeMode::Software,
                     },
+                    transport,
                 }));
                 sink(PlayerEvent::State(PlayerState::Playing));
             }
             sink(PlayerEvent::Frame(rgba));
         }
+    }
+}
+
+/// Erro de leitura depois do `PLAY`: com o prazo esgotado, o erro é só o
+/// efeito da interrupção pedida pelo prazo.
+fn failure_of(e: ff::Error, deadline: &Deadline) -> Failure {
+    if deadline.expired() {
+        Failure::NoPackets
+    } else {
+        Failure::Ffmpeg(e)
     }
 }
 
@@ -503,11 +762,21 @@ mod tests {
 
     #[test]
     fn opcoes_de_baixa_latencia() {
-        let opts = open_options(&PlayerConfig::default());
+        let opts = open_options(&PlayerConfig::default(), Transport::Tcp);
         assert_eq!(opts.get("rtsp_transport"), Some("tcp"));
+        assert_eq!(opts.get("initial_pause"), Some("1"));
         assert_eq!(opts.get("fflags"), Some("nobuffer"));
         assert_eq!(opts.get("flags"), Some("low_delay"));
         assert_eq!(opts.get("timeout"), Some("5000000"));
+        assert_eq!(opts.get("reorder_queue_size"), None, "só no UDP");
+
+        let udp = open_options(&PlayerConfig::default(), Transport::Udp);
+        assert_eq!(udp.get("rtsp_transport"), Some("udp"));
+        assert_eq!(udp.get("initial_pause"), Some("1"));
+        assert_eq!(udp.get("fflags"), Some("nobuffer"));
+        assert_eq!(udp.get("timeout"), Some("5000000"));
+        assert_eq!(udp.get("reorder_queue_size"), Some("128"));
+        assert_eq!(udp.get("max_delay"), Some("100000"));
     }
 
     #[test]
@@ -668,5 +937,401 @@ mod tests {
     #[test]
     fn falhas_seguidas_de_copia_da_gpu_caem_para_software() {
         assert_falls_back(HwFault::Transfer);
+    }
+
+    // Decisão da reserva UDP (design D3), sem FFmpeg nem rede.
+
+    fn switches(phase: Phase, e: ff::Error) -> bool {
+        should_switch_transport(phase, &Failure::Ffmpeg(e))
+    }
+
+    #[test]
+    fn recusa_do_transporte_no_setup_troca_de_transporte() {
+        // 461 "Unsupported Transport": o FFmpeg devolve EPROTONOSUPPORT.
+        let protocol = ff::Error::Other {
+            errno: ff::ffi::EPROTONOSUPPORT,
+        };
+        assert!(switches(Phase::Setup, protocol));
+        for status in [
+            ff::Error::HttpBadRequest,
+            ff::Error::HttpOther4xx,
+            ff::Error::HttpServerError,
+            ff::Error::InvalidData,
+        ] {
+            assert!(switches(Phase::Setup, status), "{status:?}");
+        }
+    }
+
+    #[test]
+    fn conexao_fechada_depois_do_describe_troca_de_transporte() {
+        assert!(switches(Phase::Setup, ff::Error::Eof));
+        let reset = ff::Error::Other {
+            errno: ff::ffi::ECONNRESET,
+        };
+        assert!(switches(Phase::Setup, reset));
+    }
+
+    #[test]
+    fn autenticacao_e_caminho_inexistente_nao_trocam_de_transporte() {
+        for phase in [Phase::Setup, Phase::AwaitingVideo] {
+            for e in [
+                ff::Error::HttpUnauthorized,
+                ff::Error::HttpForbidden,
+                ff::Error::HttpNotFound,
+            ] {
+                assert!(!switches(phase, e), "{phase:?} {e:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn sem_video_e_codec_nao_suportado_nao_trocam_de_transporte() {
+        for failure in [
+            Failure::Stream(StreamError::NoVideo),
+            Failure::Stream(StreamError::UnsupportedCodec("mjpeg".into())),
+        ] {
+            assert!(!should_switch_transport(Phase::AwaitingVideo, &failure));
+        }
+        for e in [ff::Error::StreamNotFound, ff::Error::DecoderNotFound] {
+            assert!(!switches(Phase::AwaitingVideo, e), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn porta_fechada_e_camera_desligada_nao_trocam_de_transporte() {
+        // O RTSP usa TCP nos dois transportes: sem conexão, o UDP não ajuda.
+        for errno in [
+            ff::ffi::ECONNREFUSED,
+            ff::ffi::ETIMEDOUT,
+            10061, // WSAECONNREFUSED
+            10060, // WSAETIMEDOUT
+        ] {
+            assert!(
+                !switches(Phase::Setup, ff::Error::Other { errno }),
+                "{errno}"
+            );
+        }
+        assert!(!switches(Phase::Setup, ff::Error::Exit));
+    }
+
+    #[test]
+    fn sem_pacotes_depois_do_play_troca_de_transporte() {
+        assert!(should_switch_transport(
+            Phase::AwaitingVideo,
+            &Failure::NoPackets
+        ));
+        // Conexão perdida antes do primeiro pacote também.
+        assert!(switches(Phase::AwaitingVideo, ff::Error::Eof));
+        let timeout = ff::Error::Other {
+            errno: ff::ffi::ETIMEDOUT,
+        };
+        assert!(switches(Phase::AwaitingVideo, timeout));
+    }
+
+    #[test]
+    fn depois_do_primeiro_pacote_nada_troca_de_transporte() {
+        for failure in [
+            Failure::NoPackets,
+            Failure::Ffmpeg(ff::Error::Eof),
+            Failure::Ffmpeg(ff::Error::HttpOther4xx),
+        ] {
+            assert!(!should_switch_transport(Phase::Streaming, &failure));
+        }
+    }
+
+    #[test]
+    fn mensagens_das_falhas() {
+        assert_eq!(
+            Failure::NoPackets.into_error(),
+            StreamError::Unreachable("nenhum pacote de vídeo em 5 s".into())
+        );
+        assert_eq!(
+            Failure::Ffmpeg(ff::Error::Eof).into_error(),
+            StreamError::Unreachable("a câmera encerrou o stream".into())
+        );
+        assert_eq!(
+            Failure::Ffmpeg(ff::Error::HttpUnauthorized).into_error(),
+            StreamError::AuthenticationFailed
+        );
+        assert!(Failure::NoPackets.into_error().is_retryable());
+    }
+
+    #[test]
+    fn prazo_do_primeiro_pacote() {
+        let d = Deadline::new();
+        assert!(!d.expired(), "sem prazo antes do PLAY");
+        d.start(Duration::ZERO);
+        assert!(d.expired());
+        d.clear();
+        assert!(!d.expired(), "o primeiro pacote cancela o prazo");
+        d.start(Duration::from_secs(60));
+        assert!(!d.expired());
+    }
+
+    #[test]
+    fn memoria_do_transporte_por_url_e_compartilhada_entre_clones() {
+        let player = FfmpegPlayer::default();
+        let clone = player.clone();
+        assert_eq!(player.transports.get("rtsp://h/onvif1"), None);
+        clone.transports.remember("rtsp://h/onvif1", Transport::Udp);
+        assert_eq!(
+            player.transports.get("rtsp://h/onvif1"),
+            Some(Transport::Udp)
+        );
+        assert_eq!(player.transports.get("rtsp://h/onvif2"), None);
+        // Um player novo (app reaberto) começa sem memória.
+        assert_eq!(
+            FfmpegPlayer::default().transports.get("rtsp://h/onvif1"),
+            None
+        );
+    }
+
+    // Reserva UDP contra um servidor RTSP falso, sem Docker: cobre o que o
+    // MediaMTX não imita (aceitar o PLAY por TCP e não mandar nada, fechar no
+    // SETUP).
+    use crate::fake_rtsp::{TcpSetup, fake_rtsp};
+
+    /// Abre `url` com o registro de tentativas ligado e espera o primeiro
+    /// `Reconnecting` ou `Failed`. Devolve os transportes tentados, os estados
+    /// e o tempo até lá.
+    fn attempts_until_retry(
+        player: &FfmpegPlayer,
+        url: &str,
+    ) -> (Vec<Transport>, Vec<PlayerState>, Duration) {
+        use rtsp_viewer_core::domain::{CameraId, RtspUrl};
+        use std::sync::mpsc;
+
+        let attempts = player.config.attempts.clone().unwrap();
+        attempts.lock().unwrap().clear();
+        let parsed = RtspUrl::parse(url).unwrap().url;
+        let request = StreamRequest {
+            camera_id: CameraId::generate(),
+            url: parsed.with_credentials(None, None),
+            display_url: parsed.to_string(),
+        };
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let t = Instant::now();
+        let mut handle = player.start(
+            request,
+            Box::new(move |e| {
+                let _ = tx.lock().unwrap().send(e);
+            }),
+        );
+        let mut states = vec![];
+        while let Ok(e) = rx.recv_timeout(Duration::from_secs(20)) {
+            if let PlayerEvent::State(s) = e {
+                let end = matches!(s, PlayerState::Reconnecting { .. } | PlayerState::Failed(_));
+                states.push(s);
+                if end {
+                    break;
+                }
+            }
+        }
+        let elapsed = t.elapsed();
+        handle.stop();
+        let tried = attempts.lock().unwrap().clone();
+        (tried, states, elapsed)
+    }
+
+    fn logging_player() -> FfmpegPlayer {
+        crate::init().unwrap();
+        FfmpegPlayer::new(PlayerConfig {
+            hardware_decoding: false,
+            attempts: Some(Arc::new(Mutex::new(vec![]))),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn camera_aceita_tcp_e_nao_manda_video_tenta_udp_depois_de_5_s() {
+        let (url, log) = fake_rtsp(TcpSetup::AcceptSilent);
+        let (tried, states, elapsed) = attempts_until_retry(&logging_player(), &url);
+        assert_eq!(
+            tried,
+            [Transport::Tcp, Transport::Udp],
+            "estados: {states:?}"
+        );
+        let log = log.lock().unwrap().clone();
+        assert!(
+            log.windows(2).any(|w| w == ["SETUP tcp", "PLAY"]),
+            "o TCP chegou ao PLAY: {log:?}"
+        );
+        assert!(log.contains(&"SETUP udp".to_string()), "{log:?}");
+        assert!(
+            elapsed >= NO_PACKET_TIMEOUT,
+            "a troca espera os 5 s sem pacotes: {elapsed:?}"
+        );
+        assert!(elapsed < NO_PACKET_TIMEOUT * 3, "{elapsed:?}");
+        // Sem UDP também, segue a reconexão normal, retentável.
+        assert!(
+            matches!(states.last(), Some(PlayerState::Reconnecting { .. })),
+            "{states:?}"
+        );
+    }
+
+    #[test]
+    fn conexao_fechada_no_setup_tcp_tenta_udp_na_hora() {
+        let (url, log) = fake_rtsp(TcpSetup::Close);
+        let (tried, states, elapsed) = attempts_until_retry(&logging_player(), &url);
+        assert_eq!(
+            tried,
+            [Transport::Tcp, Transport::Udp],
+            "estados: {states:?}"
+        );
+        assert!(
+            log.lock().unwrap().contains(&"SETUP udp".to_string()),
+            "{log:?}"
+        );
+        assert!(elapsed < Duration::from_secs(3), "sem espera: {elapsed:?}");
+    }
+
+    #[test]
+    fn porta_rtsp_fechada_nao_tenta_udp() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let url = format!("rtsp://127.0.0.1:{port}/x");
+        let (tried, states, _) = attempts_until_retry(&logging_player(), &url);
+        assert_eq!(tried, [Transport::Tcp], "estados: {states:?}");
+        assert!(
+            matches!(states.last(), Some(PlayerState::Reconnecting { .. })),
+            "{states:?}"
+        );
+    }
+
+    #[test]
+    fn parar_durante_a_espera_por_pacotes_encerra_em_ate_1s() {
+        use rtsp_viewer_core::domain::{CameraId, RtspUrl};
+        use std::sync::mpsc;
+
+        let (url, log) = fake_rtsp(TcpSetup::AcceptSilent);
+        let parsed = RtspUrl::parse(&url).unwrap().url;
+        let request = StreamRequest {
+            camera_id: CameraId::generate(),
+            url: parsed.with_credentials(None, None),
+            display_url: parsed.to_string(),
+        };
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let mut handle = logging_player().start(
+            request,
+            Box::new(move |e| {
+                let _ = tx.lock().unwrap().send(e);
+            }),
+        );
+        // Espera o PLAY por TCP: o player está no prazo dos 5 s.
+        let t = Instant::now();
+        while !log.lock().unwrap().contains(&"PLAY".to_string()) {
+            assert!(t.elapsed() < Duration::from_secs(5), "sem PLAY");
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(300));
+        let t = Instant::now();
+        handle.stop();
+        let mut stopped = false;
+        while let Ok(e) = rx.recv_timeout(Duration::from_secs(1)) {
+            if e == PlayerEvent::State(PlayerState::Stopped) {
+                stopped = true;
+                break;
+            }
+        }
+        assert!(stopped, "não parou em 1 s");
+        assert!(t.elapsed() < Duration::from_secs(1));
+        assert!(
+            !log.lock().unwrap().contains(&"SETUP udp".to_string()),
+            "parar não inicia a reserva"
+        );
+    }
+
+    // Câmera falsa só UDP (`RTSP_TEST_UDP_BASE`, por exemplo
+    // `rtsp://localhost:8556`, usuário admin e senha fictícia yoosee123).
+
+    fn udp_camera() -> Option<String> {
+        let base = std::env::var("RTSP_TEST_UDP_BASE").ok()?;
+        crate::init().unwrap();
+        let base = base
+            .trim_end_matches('/')
+            .replacen("rtsp://", "rtsp://admin:yoosee123@", 1);
+        Some(base)
+    }
+
+    #[test]
+    fn camera_so_udp_abre_por_udp_e_reabrir_comeca_por_udp() {
+        let Some(base) = udp_camera() else {
+            eprintln!("RTSP_TEST_UDP_BASE não definida: teste ignorado");
+            return;
+        };
+        let player = logging_player();
+        let url = format!("{base}/onvif1");
+        let (_, info, tried) = first_info(&player, &url);
+        assert_eq!(tried, [Transport::Tcp, Transport::Udp]);
+        assert_eq!(info.transport, Transport::Udp);
+        assert_eq!((info.width, info.height), (1280, 720));
+
+        // O mesmo player (app aberto) lembra o UDP.
+        let (_, info, tried) = first_info(&player, &url);
+        assert_eq!(tried, [Transport::Udp], "começa pelo transporte lembrado");
+        assert_eq!(info.transport, Transport::Udp);
+    }
+
+    #[test]
+    fn camera_tcp_nao_tenta_udp() {
+        let Ok(base) = std::env::var("RTSP_TEST_BASE") else {
+            eprintln!("RTSP_TEST_BASE não definida: teste ignorado");
+            return;
+        };
+        let player = logging_player();
+        let url = format!("{}/h264", base.trim_end_matches('/'));
+        let (states, info, tried) = first_info(&player, &url);
+        assert_eq!(tried, [Transport::Tcp], "estados: {states:?}");
+        assert_eq!(info.transport, Transport::Tcp);
+    }
+
+    /// Abre `url` (com credenciais) e espera o primeiro `Info`. Devolve os
+    /// estados vistos, o `Info` e os transportes tentados.
+    fn first_info(
+        player: &FfmpegPlayer,
+        url: &str,
+    ) -> (Vec<PlayerState>, StreamInfo, Vec<Transport>) {
+        use rtsp_viewer_core::domain::{CameraId, RtspUrl};
+        use std::sync::mpsc;
+
+        let attempts = player.config.attempts.clone().unwrap();
+        attempts.lock().unwrap().clear();
+        let parsed = RtspUrl::parse(url).unwrap();
+        let request = StreamRequest {
+            camera_id: CameraId::generate(),
+            url: parsed
+                .url
+                .with_credentials(parsed.username.as_deref(), parsed.password.as_ref()),
+            display_url: parsed.url.to_string(),
+        };
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let mut handle = player.start(
+            request,
+            Box::new(move |e| {
+                let _ = tx.lock().unwrap().send(e);
+            }),
+        );
+        let mut states = vec![];
+        let mut info = None;
+        while let Ok(e) = rx.recv_timeout(Duration::from_secs(20)) {
+            match e {
+                PlayerEvent::Info(i) => {
+                    info = Some(i);
+                    break;
+                }
+                PlayerEvent::State(s) => states.push(s),
+                PlayerEvent::Frame(_) => {}
+            }
+        }
+        handle.stop();
+        let info = info.unwrap_or_else(|| panic!("sem vídeo; estados: {states:?}"));
+        let tried = attempts.lock().unwrap().clone();
+        (states, info, tried)
     }
 }

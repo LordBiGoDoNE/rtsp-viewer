@@ -128,7 +128,8 @@ direita "Informações" e "Tela cheia".
 
 **Informações** (painel no canto, largura `size.info-width`, alterna com o
 botão): codec, resolução,
-decodificação ("hardware (d3d11va)" ou "software") e endereço sem credenciais.
+decodificação ("hardware (d3d11va)" ou "software"), transporte ("TCP" ou
+"UDP", conforme a conexão que está tocando) e endereço sem credenciais.
 
 **Senha pedida** (câmera com usuário e sem senha disponível): diálogo "Senha
 de <usuário>", campo oculto, botões "Cancelar" e "Conectar".

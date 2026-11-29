@@ -1,6 +1,8 @@
 # Câmera falsa: MediaMTX + publicadores ffmpeg com padrão de teste e relógio.
 #   docker compose -f test-camera/compose.yaml up -d
 # Caminhos: rtsp://localhost:8554/h264, /h265 e /auth (usuário teste, senha teste123).
+# Câmera só UDP, que imita uma Yoosee: rtsp://localhost:8556/onvif1 e /onvif2
+# (usuário admin, senha yoosee123, fictícios).
 # O relógio na imagem (UTC, com milissegundos) serve para medir latência.
 name: rtsp-viewer-test-camera
 
@@ -57,6 +59,49 @@ configs:
         queda:
         auth:
 
+  # Câmera falsa só UDP, que imita uma Yoosee: recusa RTP intercalado no TCP
+  # (responde 461 ao SETUP por TCP) e entrega o vídeo por UDP.
+  mediamtx-udp:
+    content: |
+      # Câmera falsa só UDP para testes do rtsp-viewer (imita uma Yoosee).
+      # Credenciais abaixo são fictícias e servem só para testar autenticação.
+      logLevel: info
+
+      rtsp: true
+      rtspTransports: [udp]
+      rtspAddress: :8556
+      rtpAddress: :8010
+      rtcpAddress: :8011
+      rtmp: false
+      hls: false
+      webrtc: false
+      srt: false
+      api: false
+      metrics: false
+      playback: false
+
+      authMethod: internal
+      authInternalUsers:
+        # Publicadores da rede do compose.
+        - user: any
+          pass:
+          ips: []
+          permissions:
+            - action: publish
+        # Leitura com o usuário da Yoosee e uma senha fictícia.
+        - user: admin
+          pass: yoosee123
+          ips: []
+          permissions:
+            - action: read
+              path: onvif1
+            - action: read
+              path: onvif2
+
+      paths:
+        onvif1:
+        onvif2:
+
 services:
   mediamtx:
     image: bluenviron/mediamtx:1.21.4
@@ -65,6 +110,17 @@ services:
       - "8554:8554"
     configs:
       - source: mediamtx
+        target: /mediamtx.yml
+
+  mediamtx-udp:
+    image: bluenviron/mediamtx:1.21.4
+    restart: unless-stopped
+    ports:
+      - "8556:8556"
+      - "8010:8010/udp"
+      - "8011:8011/udp"
+    configs:
+      - source: mediamtx-udp
         target: /mediamtx.yml
 
   pub-h264:
@@ -182,3 +238,62 @@ services:
       - -rtsp_transport
       - tcp
       - rtsp://mediamtx:8554/queda
+
+  # Publicadores da câmera só UDP: principal 720p e secundário 360p.
+  pub-onvif1:
+    <<: *publisher
+    depends_on: [mediamtx-udp]
+    command:
+      - -hide_banner
+      - -loglevel
+      - warning
+      - -re
+      - -f
+      - lavfi
+      - -i
+      - testsrc2=size=1280x720:rate=25
+      - -vf
+      - drawtext=text='%{gmtime\:%T.%3N}':x=40:y=40:fontsize=64:fontcolor=white:box=1:boxcolor=black@0.7
+      - -c:v
+      - libx264
+      - -preset
+      - ultrafast
+      - -tune
+      - zerolatency
+      - -g
+      - "25"
+      - -pix_fmt
+      - yuv420p
+      - -f
+      - rtsp
+      - -rtsp_transport
+      - udp
+      - rtsp://mediamtx-udp:8556/onvif1
+
+  pub-onvif2:
+    <<: *publisher
+    depends_on: [mediamtx-udp]
+    command:
+      - -hide_banner
+      - -loglevel
+      - warning
+      - -re
+      - -f
+      - lavfi
+      - -i
+      - testsrc2=size=640x360:rate=15
+      - -c:v
+      - libx264
+      - -preset
+      - ultrafast
+      - -tune
+      - zerolatency
+      - -g
+      - "15"
+      - -pix_fmt
+      - yuv420p
+      - -f
+      - rtsp
+      - -rtsp_transport
+      - udp
+      - rtsp://mediamtx-udp:8556/onvif2

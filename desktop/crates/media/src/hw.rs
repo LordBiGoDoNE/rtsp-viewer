@@ -1,7 +1,7 @@
 //! Decodificação por hardware (D3D11VA no Windows, VAAPI no Linux).
 //!
 //! O `ffmpeg-next` não expõe `hw_device_ctx`; este módulo usa a API C
-//! diretamente. Todo `unsafe` do crate fica aqui.
+//! diretamente. O `unsafe` do crate fica aqui e em `open`.
 #![allow(unsafe_code)]
 
 use std::ptr;

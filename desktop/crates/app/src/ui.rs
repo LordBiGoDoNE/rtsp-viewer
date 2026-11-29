@@ -913,7 +913,7 @@ mod tests {
 
     use rtsp_viewer_core::application::ports::{
         CredentialError, CredentialStore, DecodeMode, PlayerSink, PlayerState, ResolveError,
-        ResolvedStreams, StreamInfo, StreamRequest,
+        ResolvedStreams, StreamInfo, StreamRequest, Transport,
     };
     use rtsp_viewer_core::domain::RtspUrl;
     use slint::Model;
@@ -1125,10 +1125,16 @@ mod tests {
     }
 
     fn harness(store: Box<dyn CredentialStore>) -> Harness {
+        harness_with(Box::new(MemoryCameraRepository::default()), store)
+    }
+
+    fn harness_with(
+        repository: Box<dyn rtsp_viewer_core::application::ports::CameraRepository>,
+        store: Box<dyn CredentialStore>,
+    ) -> Harness {
         i_slint_backend_testing::init_no_event_loop();
         let w = AppWindow::new().unwrap();
-        let (catalog, _) =
-            CameraCatalog::load(Box::new(MemoryCameraRepository::default()), store).unwrap();
+        let (catalog, _) = CameraCatalog::load(repository, store).unwrap();
         let player = FakePlayer::default();
         let ui = UiQueue::default();
         let jobs = Jobs::default();
@@ -1398,6 +1404,7 @@ mod tests {
                 width: 640,
                 height: 480,
                 decode: DecodeMode::Software,
+                transport: Transport::Tcp,
             }),
         );
         h.ui.drain(&h.w);
@@ -1422,6 +1429,50 @@ mod tests {
         // `Stopped` não muda a tela nem agenda nada.
         h.player.emit(0, PlayerEvent::State(PlayerState::Stopped));
         assert_eq!(h.ui.len(), 0);
+    }
+
+    #[test]
+    fn transporte_aparece_nas_informacoes_e_nao_vai_para_o_arquivo() {
+        use crate::infrastructure::json_repository::JsonCameraRepository;
+
+        let dir = std::env::temp_dir().join(format!(
+            "rtsp-viewer-test-transporte-{}",
+            rtsp_viewer_core::domain::CameraId::generate()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let h = harness_with(
+            Box::new(JsonCameraRepository::new(&dir)),
+            Box::new(MemoryCredentialStore::default()),
+        );
+        add(&h.w, "Yoosee", "rtsp://h/onvif1", "admin", "p1");
+        let file = dir.join("cameras.json");
+        let before = std::fs::read(&file).expect("cadastro grava o arquivo");
+
+        h.w.invoke_open_camera(h.w.get_cameras().row_data(0).unwrap().id);
+        h.player.emit(0, PlayerEvent::State(PlayerState::Playing));
+        h.player.emit(
+            0,
+            PlayerEvent::Info(StreamInfo {
+                codec: "h264".into(),
+                width: 1280,
+                height: 720,
+                decode: DecodeMode::Software,
+                transport: Transport::Udp,
+            }),
+        );
+        h.ui.drain(&h.w);
+        let info = h.w.get_info_text();
+        assert!(info.contains("Transporte: UDP"), "{info}");
+
+        h.w.invoke_back_to_list();
+        let after = std::fs::read(&file).unwrap();
+        assert_eq!(before, after, "abrir e fechar a câmera não grava nada");
+        let text = String::from_utf8(after).unwrap().to_lowercase();
+        assert!(
+            !text.contains("udp") && !text.contains("transport"),
+            "{text}"
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -1469,6 +1520,7 @@ mod tests {
                 width: 1,
                 height: 1,
                 decode: DecodeMode::Software,
+                transport: Transport::Tcp,
             }),
         );
         h.player.emit(0, frame(4));
