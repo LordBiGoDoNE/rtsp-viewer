@@ -75,11 +75,14 @@ sim. Merges dependem da aprovação do pacote final.
   - Testes JVM com motor falso e tempo virtual.
 - [x] 3.3 Memória do transporte no `AppContainer` e linha "Transporte" em
   "Informações", com teste de UI.
-- [ ] 3.4 Testes instrumentados contra a câmera falsa só UDP:
+- [x] 3.4 Testes instrumentados contra a câmera falsa só UDP:
   - [x] no celular (2026-11-29, SM-A566E: `ReservaUdpTest` e
     `Media3EngineTest` verdes, com o MediaMTX só UDP nativo e `udpVideo`);
-  - [ ] no emulador do `android-device`, se o UDP atravessar o NAT do emulador
+  - [x] no emulador do `android-device`, se o UDP atravessar o NAT do emulador
     (D4); senão, só no celular, com a decisão registrada no design.
+    Feito: o job `android-device` passou no PR #34 (head `ac4de27`) com
+    `rtspUdpBase=rtsp://10.0.2.2:8556` e sem `udpVideo` (troca no 461 e senha
+    errada sem troca); o vídeo por UDP fica exigido só no celular (D4).
   - O CI sobe o `mediamtx-udp`.
 - [x] 3.5 ADR 0006 com a reserva UDP do Android.
 
@@ -105,7 +108,8 @@ sim. Merges dependem da aprovação do pacote final.
     0,47 a 1,09 s com a tentativa TCP recusada (8 aberturas) e 0,91 s ao
     reabrir (1 abertura). Falta a latência: o usuário voltou a usar o
     celular antes dessa etapa.
-- [ ] 4.4 Ponta a ponta do agente no desktop e no celular:
+- [x] 4.4 Ponta a ponta do agente no desktop e no celular (ressalva no
+  subitem do celular):
   - cadastro só com o IP (porta 5000);
   - fabricante Yoosee;
   - vídeo por UDP;
@@ -123,5 +127,7 @@ sim. Merges dependem da aprovação do pacote final.
     "Yoosee" no fim da lista de fabricantes, com a dica, montou `/onvif1`;
     vídeo com "Transporte: UDP", também ao reabrir; `/h264` com
     "Transporte: TCP"; senha errada deu "Usuário ou senha inválidos." sem
-    reconectar em 8 s. Não comprovado: que a reabertura começa pelo UDP
-    (a contagem de conexões pelo lado do celular só entrou depois).
+    reconectar em 8 s. Não comprovado pela automação: que a reabertura
+    começa pelo UDP (a contagem de conexões pelo lado do celular só entrou
+    depois). No celular, isso está coberto só pelo teste instrumentado
+    `cameraSoUdpReproduzPorUdpEReabrirComecaPorUdp` (tarefa 3.4).

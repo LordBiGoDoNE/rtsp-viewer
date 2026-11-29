@@ -116,10 +116,18 @@ transporte.
 ### Consequências
 
 - **Firewall do Windows:** na primeira conexão UDP, o Windows pode perguntar se
-  libera o `rtsp-viewer.exe`. Negado, o RTP não chega, e o player mostra
-  "Câmera inacessível: nenhum pacote de vídeo em 5 s". O app não instala regra
-  de firewall. A explicação para o usuário entra no `README.md` do projeto no
-  grupo 4 da spec (tarefa 4.1).
+  libera o `rtsp-viewer.exe`. Negado, o RTP não chega: a falta de pacotes
+  (`Failure::NoPackets`) vira `StreamError::Unreachable`, que é retentável, e
+  o player fica em "Reconectando (tentativa N)…", repetindo TCP e UDP a cada
+  tentativa, sem mostrar erro. O app não instala regra de firewall; o
+  `README.md` do projeto explica isso ao usuário.
+- **Limite conhecido no `SETUP` sem resposta:** como a fase `Setup` junta
+  conexão, `DESCRIBE` e `SETUP`, um `ETIMEDOUT` nela é tratado como falha de
+  conexão e não troca de transporte. Uma câmera que responde ao `DESCRIBE` e
+  fica em silêncio no `SETUP` por TCP cai na reconexão normal, sem tentar o
+  UDP. No Android, o mesmo caso troca pela espera de dados (ADR 0006). Nenhum
+  cenário da spec cobre esse silêncio; separar o `DESCRIBE` esbarra no mesmo
+  limite do item abaixo.
 - **Imprecisão aceita no `SETUP`:** a fase `Setup` cobre conexão, `DESCRIBE` e
   `SETUP`, porque o `avformat_open_input` faz os três. Um 400, outro 4xx, 5xx
   ou resposta inválida no `DESCRIBE`, que não depende do transporte, também
@@ -133,8 +141,9 @@ transporte.
   As aberturas seguintes, com o app aberto, começam pelo UDP.
 - **Câmera falsa:** o `mediamtx-udp` (`test-camera/`) recusa o TCP com 461. No
   Docker Desktop do Windows, o RTP por UDP não volta do contêiner para o host,
-  então os testes UDP rodam no CI Linux e no `act`, e os testes no Windows
-  ficam sem `RTSP_TEST_UDP_BASE`. Os casos que o MediaMTX não imita (aceitar o
+  então os testes UDP rodam no CI Linux e no `act`; no Windows, usam o
+  MediaMTX nativo (`test-camera/mediamtx-udp-windows.yml`) com
+  `RTSP_TEST_UDP_BASE=rtsp://127.0.0.1:8557`, como explica o `README.md`. Os casos que o MediaMTX não imita (aceitar o
   `PLAY` por TCP e não mandar nada, fechar no `SETUP`) têm um servidor RTSP
   falso nos testes do `player`.
 

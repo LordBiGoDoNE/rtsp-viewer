@@ -217,5 +217,6 @@ o teste com uma câmera dele.
 - **UDP em Wi-Fi ruim:** perda de pacotes vira artefatos na imagem. O TCP
   continua o padrão para as câmeras que o aceitam.
 - **Firewall do Windows:** o aviso pode aparecer na primeira conexão UDP, e
-  com o acesso negado o vídeo não chega. Nesse caso, o player mostra
-  "Câmera inacessível" depois dos 5 s, e o README explica.
+  com o acesso negado o vídeo não chega. Nesse caso, a falta de pacotes é
+  tratada como queda retentável: o player fica em "Reconectando
+  (tentativa N)…", sem mostrar erro, e o README explica.

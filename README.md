@@ -44,9 +44,9 @@ Câmeras Yoosee:
 
 Transporte do vídeo (desktop e Android):
 - **TCP primeiro:** o app tenta RTSP sobre TCP.
-- **Reserva UDP:** se a câmera recusar o TCP antes de mandar vídeo, ou não mandar nada em 5 s, o app tenta uma vez por UDP, sem nenhuma configuração. Algumas câmeras baratas só entregam vídeo por UDP.
+- **Reserva UDP:** se a câmera recusar o TCP antes de mandar vídeo, ou não mandar nada, o app tenta uma vez por UDP, sem nenhuma configuração. Algumas câmeras baratas só entregam vídeo por UDP. A espera por dados é de 5 s depois do `PLAY` no desktop; no Android, a decisão sai cerca de 6,5 s depois da conexão (o contador de bytes do sistema atrasa até ~1,5 s), e até ~11,5 s quando o próprio player do Android já voltou sozinho ao TCP nessa tentativa.
 - **Memória:** o transporte que funcionou fica lembrado enquanto o app estiver aberto, nada vai para o disco, e "Informações" mostra "Transporte: TCP" ou "Transporte: UDP".
-- **Firewall do Windows:** na primeira conexão por UDP, o Windows pode perguntar se libera o `rtsp-viewer.exe`. Permita na rede privada; com o acesso negado, o vídeo por UDP não chega e o app mostra "Câmera inacessível: nenhum pacote de vídeo em 5 s".
+- **Firewall do Windows:** na primeira conexão por UDP, o Windows pode perguntar se libera o `rtsp-viewer.exe`. Permita na rede privada; com o acesso negado, o vídeo por UDP não chega: o app trata a falta de pacotes como queda e fica em "Reconectando (tentativa N)…", tentando de novo pelo TCP e pelo UDP a cada tentativa, sem mostrar erro. Se uma câmera só UDP fica nesse estado no Windows, confira a regra do `rtsp-viewer.exe` no firewall.
 
 Atalhos: Enter abre a câmera selecionada; F11 ou duplo clique alternam a tela cheia; Esc sai da tela cheia e volta à lista.
 
