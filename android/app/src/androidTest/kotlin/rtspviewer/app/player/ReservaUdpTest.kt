@@ -64,10 +64,9 @@ class ReservaUdpTest {
 
     /**
      * Bytes recebidos que o motor vê. Com a câmera de verdade, o padrão
-     * (`TrafficStats` do UID). Com o servidor falso, os bytes que ele mandou:
-     * o contador do UID também soma o tráfego que sobra do teste anterior
-     * (vídeo ainda chegando), e a espera de 5 s veria "dados" que não vieram
-     * do servidor.
+     * (`TrafficStats` do UID). Com o servidor falso, por padrão, os bytes que
+     * ele mandou: o teste não depende do tráfego dos outros testes. O
+     * `sobraDeTrafego...` usa o contador de verdade de propósito.
      */
     @Volatile private var rx: () -> Long = { TrafficStats.getUidRxBytes(Process.myUid()) }
 
@@ -160,13 +159,17 @@ class ReservaUdpTest {
      * conexões e dos pedidos. O `SETUP` por UDP recebe 461. Com
      * [describeDelayMs], a resposta ao `DESCRIBE` demora (câmera lenta).
      */
-    private fun fakeRtsp(mode: TcpSetup, describeDelayMs: Long = 0): Pair<String, List<String>> {
+    private fun fakeRtsp(
+        mode: TcpSetup,
+        describeDelayMs: Long = 0,
+        contaPeloServidor: Boolean = true,
+    ): Pair<String, List<String>> {
         // No Android, `getLoopbackAddress()` é o `::1`; a URL usa o IPv4.
         val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).also { servers += it }
         val url = "rtsp://127.0.0.1:${server.localPort}/x"
         val log = Collections.synchronizedList(mutableListOf<String>())
         val sent = AtomicLong()
-        rx = { sent.get() }
+        if (contaPeloServidor) rx = { sent.get() }
         thread(isDaemon = true) {
             while (true) {
                 val conn = runCatching { server.accept() }.getOrNull() ?: return@thread
@@ -254,6 +257,24 @@ class ReservaUdpTest {
         assertEquals("${engine.signals} $log", listOf(Transport.Tcp, Transport.Udp), engine.transports.toList())
         assertTrue("conectou: ${engine.signals}", "conectou Tcp" in engine.signals)
         assertTrue("trocou em $segundos s ($log)", segundos < NO_DATA_TIMEOUT_MS / 1000.0 + 2)
+    }
+
+    @Test
+    fun sobraDeTrafegoDaSessaoAnteriorNaoContaComoDados() {
+        // Vídeo tocando e, logo depois, uma câmera que aceita TCP e não manda
+        // nada, com a contagem de verdade (TrafficStats do UID): o que ainda
+        // chega da sessão anterior não pode cancelar a espera de 5 s.
+        assumeTrue("defina -e rtspBase rtsp://<host>:8554", base != null)
+        abre(request("$base/h264"))
+        espera(10_000) { controller.state.first { it == PlayerState.Playing } }
+        val (url, log) = fakeRtsp(TcpSetup.AcceptSilent, contaPeloServidor = false)
+        engine.transports.clear()
+        engine.signals.clear()
+        abre(request(url))
+        val s = reconectandoOuFalha()
+        assertEquals("$s ${engine.signals} $log", listOf(Transport.Tcp, Transport.Udp), engine.transports.toList())
+        assertFalse("sem dados: ${engine.signals}", "dados Tcp" in engine.signals)
+        assertTrue(s.toString(), s is PlayerState.Reconnecting)
     }
 
     @Test

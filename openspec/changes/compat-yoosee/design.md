@@ -152,10 +152,23 @@ o teste com uma câmera dele.
       instrumentado com 461 ao UDP cobre a regressão ao atualizar o Media3.
   - **Conexão fechada no `SETUP`:** no 1.11 ela não chega ao player como erro
     (visto no celular); a troca vem da espera de 5 s sem dados.
-  - **Dados:** a entrada de bytes no app (`TrafficStats` do próprio UID, mais
-    de 4 KB desde a conexão) marca a chegada de dados, nos dois transportes.
-    O buffer do Media3 não serve: ele descarta as amostras até o primeiro
-    quadro-chave, e um GOP longo pareceria "sem dados".
+  - **Dados:** a entrada de bytes no app (`TrafficStats` do próprio UID)
+    marca a chegada de dados, nos dois transportes. O buffer do Media3 não
+    serve: ele descarta as amostras até o primeiro quadro-chave, e um GOP
+    longo pareceria "sem dados".
+    - O contador vem de um cache, atualizado a cada ~1 s (celular, Android
+      17). A primeira mudança depois da conexão trazia o que a sessão
+      anterior recebeu antes de fechar (centenas de KB) e cancelava a espera
+      de 5 s; a câmera sem dados terminava em "Formato não suportado", sem
+      reserva (revisão do grupo 3, 2026-11-29, reproduzido no celular).
+    - Regra (`DataSignal`): a primeira mudança vira a linha de base; contam
+      como dados 4 KB ou mais depois dela, crescendo em duas leituras
+      diferentes. Câmera lenta ou com GOP longo continua contando, porque o
+      tráfego segue chegando; com o cache de 1 s, o sinal sai em 2 a 3 s,
+      dentro dos 5 s.
+    - Limite: tráfego de outro recurso do app que siga chegando durante a
+      espera (busca ONVIF, outra câmera aberta) ainda conta como dados. Um
+      pico isolado não conta.
   - **Sem contagem:** se o aparelho não tiver contagem de bytes, a espera de
     5 s não age, e vale o comportamento anterior.
 

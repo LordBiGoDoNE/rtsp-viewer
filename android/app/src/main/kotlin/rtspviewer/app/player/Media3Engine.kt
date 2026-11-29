@@ -224,15 +224,15 @@ class Media3Engine(
     }
 
     /**
-     * Depois da conexão, confere a cada [DATA_POLL_MS] se o app recebeu mais
-     * de [DATA_BYTES] desde a resposta ao `DESCRIBE`, e avisa
-     * [VideoEngine.Listener.onData] uma vez. Sem contagem no aparelho
+     * Depois da conexão, lê o contador a cada [DATA_POLL_MS] e avisa
+     * [VideoEngine.Listener.onData] uma vez, quando o [DataSignal] disser que
+     * os dados vêm chegando (não só a sobra da sessão anterior). Sem contagem no aparelho
      * (`TrafficStats` sem suporte), avisa na hora, e a espera de dados do
      * controlador não age.
      */
     private class DataWatch(private val rxBytes: () -> Long, private val listener: VideoEngine.Listener) {
         private val handler = Handler(Looper.getMainLooper())
-        private var baseline = 0L
+        private val signal = DataSignal()
         private var watching = false
         private var done = false
 
@@ -245,7 +245,7 @@ class Media3Engine(
                 handler.post { listener.onData() }
                 return true
             }
-            baseline = now
+            signal.reading(now)
             watching = true
             handler.postDelayed(::check, DATA_POLL_MS)
             return true
@@ -253,7 +253,7 @@ class Media3Engine(
 
         private fun check() {
             if (!watching) return
-            if (rxBytes() - baseline >= DATA_BYTES) {
+            if (signal.reading(rxBytes())) {
                 stop()
                 listener.onData()
             } else {
@@ -269,8 +269,6 @@ class Media3Engine(
     }
 
     companion object {
-        /** Bytes recebidos depois do `DESCRIBE` que contam como dado (as respostas RTSP somam menos de 1 KB). */
-        const val DATA_BYTES = 4_096L
         const val DATA_POLL_MS = 200L
 
         // Buffers pequenos: a imagem aparece logo e a latência fica baixa (D3).
