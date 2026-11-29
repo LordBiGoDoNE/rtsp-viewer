@@ -85,12 +85,12 @@ sim. Merges dependem da aprovação do pacote final.
 
 ## 4. Fechamento (`task/compat-yoosee/fechamento`, base: grupo 3)
 
-- [ ] 4.1 README:
+- [x] 4.1 README:
   - Yoosee nas dicas de cadastro (porta 5000, `/onvif1`, usuário `admin`),
     marcada como não verificada numa câmera real;
   - reserva UDP e aviso do firewall do Windows;
   - fora do escopo: nuvem P2P da Yoosee.
-- [ ] 4.2 Roteiros `test-camera/roteiro.md` e `test-camera/roteiro-android.md`:
+- [x] 4.2 Roteiros `test-camera/roteiro.md` e `test-camera/roteiro-android.md`:
   seção "Yoosee", com a câmera falsa só UDP, o simulador na porta 5000 (com o
   comando) e, depois, uma Yoosee real.
 - [ ] 4.3 Medições com a câmera falsa só UDP, no desktop e no celular:

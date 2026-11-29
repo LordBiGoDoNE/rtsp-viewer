@@ -36,6 +36,18 @@ A lista de câmeras fica no diretório de configuração do usuário (`%APPDATA%
 
 Câmeras ONVIF: em "Procurar câmeras" o app lista as câmeras da rede (busca de cerca de 3 s, só quando pedida, por multicast e também direto a cada endereço da sub-rede privada, porque algumas câmeras só respondem assim). Também dá para cadastrar digitando só o IP, com usuário e senha: o app pergunta à câmera as URLs dos streams principal e secundário. Sem ONVIF, o app oferece a lista de fabricantes. Na TP-Link Tapo, o usuário e a senha são os da "Conta da câmera" (app Tapo, configurações avançadas) e o ONVIF responde na porta 2020.
 
+Câmeras Yoosee:
+- **Usuário e senha:** `admin` e a senha do dispositivo, definida no app Yoosee.
+- **Cadastro só com o IP:** a consulta ONVIF tenta também a porta 5000, usada por essas câmeras.
+- **Sem ONVIF:** escolha "Yoosee" na lista de fabricantes. O app monta `rtsp://<IP>:554/onvif1` (principal) e `/onvif2` (secundário).
+- **Não verificado:** esses dados vêm de fontes da comunidade e ainda não foram conferidos numa Yoosee real. A nuvem P2P do app Yoosee (acesso fora da rede local) não é suportada: o app só fala RTSP na rede.
+
+Transporte do vídeo (desktop e Android):
+- **TCP primeiro:** o app tenta RTSP sobre TCP.
+- **Reserva UDP:** se a câmera recusar o TCP antes de mandar vídeo, ou não mandar nada em 5 s, o app tenta uma vez por UDP, sem nenhuma configuração. Algumas câmeras baratas só entregam vídeo por UDP.
+- **Memória:** o transporte que funcionou fica lembrado enquanto o app estiver aberto, nada vai para o disco, e "Informações" mostra "Transporte: TCP" ou "Transporte: UDP".
+- **Firewall do Windows:** na primeira conexão por UDP, o Windows pode perguntar se libera o `rtsp-viewer.exe`. Permita na rede privada; com o acesso negado, o vídeo por UDP não chega e o app mostra "Câmera inacessível: nenhum pacote de vídeo em 5 s".
+
 Atalhos: Enter abre a câmera selecionada; F11 ou duplo clique alternam a tela cheia; Esc sai da tela cheia e volta à lista.
 
 ## Medições (2026-11-24)
@@ -90,7 +102,11 @@ cargo run -p rtsp-viewer --release
 
 No Linux (Ubuntu 24.04): `sudo apt install pkg-config clang libclang-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libfontconfig1-dev libxkbcommon-dev`, depois `cargo test --workspace` em `desktop/`.
 
-Testes do player contra a câmera falsa: suba `test-camera/` (veja `test-camera/README.md`) e defina `RTSP_TEST_BASE=rtsp://localhost:8554` (e `RTSP_TEST_COMPOSE` com o caminho do `compose.yaml` para o teste de queda e retorno).
+Testes do player contra a câmera falsa: suba `test-camera/` (veja `test-camera/README.md`) e defina `RTSP_TEST_BASE=rtsp://localhost:8554` (e `RTSP_TEST_COMPOSE` com o caminho do `compose.yaml` para o teste de queda e retorno). Os testes com vídeo por UDP usam `RTSP_TEST_UDP_BASE`:
+- **No Linux:** a câmera só UDP do Docker serve, com `rtsp://localhost:8556`.
+- **No Windows:** o Docker Desktop não entrega o UDP. Rode o MediaMTX nativo (`./scripts/fetch-mediamtx.ps1` uma vez, depois `third_party\mediamtx\mediamtx.exe test-camera\mediamtx-udp-windows.yml`) e use `rtsp://127.0.0.1:8557`.
+
+Instrumentados do Android com a câmera só UDP: `-Pandroid.testInstrumentationRunnerArguments.rtspUdpBase=rtsp://<IP-do-PC>:8557`, mais `udpVideo=true` para exigir o vídeo por UDP (só no celular; o NAT do emulador não deixa o UDP passar).
 
 Simulador ONVIF (consulta e WS-Discovery multicast, apontando para a câmera falsa): `cargo run -p rtsp-viewer-onvif --example fake_onvif -- --port 8099` (usuário `admin`, senha `admin123`, fictícios). Diagnóstico de rede: `cargo run -p rtsp-viewer-onvif --example discover` (busca) ou `-- <ip[:porta]> <usuário>` com a senha na variável `ONVIF_PASSWORD`.
 

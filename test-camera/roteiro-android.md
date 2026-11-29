@@ -115,6 +115,58 @@ recusar: o app guarda a senha no próprio cofre.
 3. "Adicionar" com o usuário e a senha da "Conta da câmera". **Esperado:** a
    câmera é cadastrada sem digitar URL e o vídeo abre.
 
+## 5a. Yoosee e reserva UDP (spec compat-yoosee)
+
+Preparação no PC, com a câmera falsa do Docker no ar:
+
+1. Uma vez: `./scripts/fetch-mediamtx.ps1`.
+2. Câmera falsa só UDP, que imita uma Yoosee (usuário `admin`, senha
+   `yoosee123`, fictícios). Ela roda direto no Windows, porque o UDP da câmera
+   no Docker não chega ao celular:
+   ```powershell
+   third_party\mediamtx\mediamtx.exe test-camera\mediamtx-udp-windows.yml
+   ```
+   Se o Windows perguntar sobre o firewall, permita na rede privada. O celular
+   precisa alcançar o PC nas portas TCP 8557 e 5000 e nas UDP 8012 e 8013.
+3. Simulador ONVIF na porta 5000, como numa Yoosee:
+   ```powershell
+   cd desktop
+   cargo run -p rtsp-viewer-onvif --example fake_onvif -- --port 5000 --user admin --pass yoosee123 --advertise <IP-do-PC> --main "rtsp://{host}:8557/onvif1" --sub "rtsp://{host}:8557/onvif2"
+   ```
+
+Passos:
+
+1. "Adicionar câmera" com o nome "Yoosee", o endereço só `<IP-do-PC>`, usuário
+   `admin` e senha `yoosee123`. **Esperado:** "Consultando a câmera…" e a
+   câmera cadastrada sem digitar URL. Em "Editar", o endereço mostra
+   `rtsp://<IP-do-PC>:8557/onvif1`.
+2. Abra a câmera. **Esperado:** o vídeo aparece em até cerca de 2 s, sem erro
+   nem "Reconectando". Em "Informações": "Transporte: UDP".
+3. Volte e abra de novo. **Esperado:** "Transporte: UDP" outra vez, e a câmera
+   abre direto pelo UDP.
+4. Abra a "Falsa H.264". **Esperado:** "Transporte: TCP".
+5. "Adicionar câmera" com `<IP-do-PC>:8557`, usuário `admin` e senha
+   `yoosee123`. **Esperado:**
+   - "Escolha o fabricante", com "Yoosee" no fim e a dica "Na Yoosee, use o
+     usuário admin e a senha do dispositivo, definida no app Yoosee.";
+   - "Yoosee" cadastra `rtsp://<IP-do-PC>:8557/onvif1`, que abre por UDP.
+6. Senha errada na "Yoosee". **Esperado:** "Usuário ou senha inválidos.", sem
+   "Reconectando".
+7. Feche o app pela lista de recentes, abra de novo e abra a "Yoosee".
+   **Esperado:** o vídeo abre por UDP; o app começa pelo TCP de novo, porque o
+   transporte não fica gravado.
+8. Saia para a tela inicial com a "Yoosee" aberta e volte. **Esperado:** a
+   conexão fecha e reconecta sozinha, como nas outras câmeras.
+
+**Com uma Yoosee real (quando tiver):** como no item 5, com o IP dela, usuário
+`admin` e a senha do dispositivo. Anote:
+- se abriu e em quanto tempo;
+- o "Transporte";
+- a latência;
+- mensagens inesperadas.
+
+Não envie IP, usuário ou senha em issues ou PRs.
+
 ## 6. Senhas e dados
 
 - Feche o app pela lista de recentes e abra de novo. **Esperado:** as câmeras
@@ -124,5 +176,6 @@ recusar: o app guarda a senha no próprio cofre.
 
 ## Limpeza
 
-- `docker compose -f test-camera/compose.yaml down` e Ctrl+C no simulador.
+- `docker compose -f test-camera/compose.yaml down` e Ctrl+C no simulador e no
+  MediaMTX nativo.
 - Para remover o build de teste: `adb uninstall io.github.lordbigodone.rtspviewer.e2e`.

@@ -4,7 +4,8 @@
 #
 # Puxa o vídeo da câmera falsa do Docker (compose.yaml) por TCP, sem
 # recodificar, e entrega só por UDP, como uma Yoosee que recusa TCP.
-#   third_party\mediamtx\bin\mediamtx.exe test-camera\mediamtx-udp-windows.yml
+#   ./scripts/fetch-mediamtx.ps1   (uma vez; versão e SHA-256 fixos)
+#   third_party\mediamtx\mediamtx.exe test-camera\mediamtx-udp-windows.yml
 # Caminhos: rtsp://<IP do PC>:8557/onvif1 (720p) e /onvif2 (360p).
 # Credenciais abaixo são fictícias e servem só para testar autenticação.
 logLevel: info
