@@ -95,7 +95,11 @@ transporte.
   - no `SETUP`, status RTSP que não seja 401, 403 ou 404 (o 461 chega como
     `EPROTONOSUPPORT`) ou a conexão fechada pela câmera;
   - depois do `PLAY`, nenhum pacote de vídeo em 5 s (prazo no callback de
-    interrupção) ou a conexão perdida.
+    interrupção) ou a conexão perdida. O prazo vale só enquanto nenhum pacote
+    de vídeo chegou: o callback confere o `AVSTREAM_EVENT_FLAG_NEW_PACKETS` dos
+    streams de vídeo, inclusive durante o `avformat_find_stream_info`, que
+    passa de 5 s em câmeras de poucos quadros por segundo sem taxa de quadros
+    no SDP nem no SPS. Câmera lenta não é câmera sem pacotes.
 - **Sem reserva:** autenticação, caminho inexistente, sem vídeo, codec não
   suportado e falha de conexão TCP. O RTSP usa TCP nos dois transportes, então
   o UDP não ajuda quando a porta não responde.
@@ -114,7 +118,14 @@ transporte.
 - **Firewall do Windows:** na primeira conexão UDP, o Windows pode perguntar se
   libera o `rtsp-viewer.exe`. Negado, o RTP não chega, e o player mostra
   "Câmera inacessível: nenhum pacote de vídeo em 5 s". O app não instala regra
-  de firewall; o README explica.
+  de firewall. A explicação para o usuário entra no `README.md` do projeto no
+  grupo 4 da spec (tarefa 4.1).
+- **Imprecisão aceita no `SETUP`:** a fase `Setup` cobre conexão, `DESCRIBE` e
+  `SETUP`, porque o `avformat_open_input` faz os três. Um 400, outro 4xx, 5xx
+  ou resposta inválida no `DESCRIBE`, que não depende do transporte, também
+  gera uma tentativa pelo outro transporte. Ela é inútil, mas limitada a uma
+  por abertura e rápida; separar o `DESCRIBE` exigiria reimplementar o
+  cliente RTSP do FFmpeg.
 - **Custo para quem funciona por TCP:** nenhum. A reserva só entra depois de
   uma falha, e o `PLAY` separado não acrescenta ida e volta na rede.
 - **Custo para câmeras só UDP:** a primeira abertura paga a recusa do TCP, que

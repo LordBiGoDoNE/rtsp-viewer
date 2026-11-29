@@ -184,6 +184,8 @@ const TRANSPORT_ERRNOS: [i32; 2] = [ff::ffi::EPROTONOSUPPORT, ff::ffi::ECONNRESE
 /// - No `SETUP`: status RTSP que não seja 401, 403 ou 404, como 461, ou a
 ///   conexão fechada pela câmera. Falha de conexão TCP (porta fechada, câmera
 ///   desligada) não: o RTSP usa TCP nos dois transportes, e o UDP não ajudaria.
+///   A fase inclui o `DESCRIBE`: um 4xx/5xx nele também troca, uma tentativa
+///   inútil e limitada a uma por abertura (imprecisão aceita, ADR 0002).
 /// - Depois do `PLAY`: nenhum pacote em 5 s ou a conexão perdida, exceto
 ///   autenticação, caminho inexistente, sem vídeo e codec não suportado.
 fn should_switch_transport(phase: Phase, failure: &Failure) -> bool {
@@ -219,9 +221,11 @@ fn other(transport: Transport) -> Transport {
 
 /// Prazo do primeiro pacote de vídeo, consultado pelo callback de interrupção
 /// do FFmpeg. Guarda milissegundos desde `base`; `u64::MAX` é sem prazo.
+/// Cumprido (pacote de vídeo recebido), o prazo deixa de valer.
 struct Deadline {
     base: Instant,
     at_ms: AtomicU64,
+    met: AtomicBool,
 }
 
 impl Deadline {
@@ -229,6 +233,7 @@ impl Deadline {
         Self {
             base: Instant::now(),
             at_ms: AtomicU64::new(u64::MAX),
+            met: AtomicBool::new(false),
         }
     }
 
@@ -242,8 +247,18 @@ impl Deadline {
             .store(self.elapsed_ms().saturating_add(after), Ordering::SeqCst);
     }
 
-    fn clear(&self) {
+    fn running(&self) -> bool {
+        self.at_ms.load(Ordering::SeqCst) != u64::MAX
+    }
+
+    /// Um pacote de vídeo chegou: cancela o prazo.
+    fn meet(&self) {
+        self.met.store(true, Ordering::SeqCst);
         self.at_ms.store(u64::MAX, Ordering::SeqCst);
+    }
+
+    fn met(&self) -> bool {
+        self.met.load(Ordering::SeqCst)
     }
 
     fn expired(&self) -> bool {
@@ -501,7 +516,15 @@ fn session(
     let interrupt_deadline = deadline.clone();
     let opened = open::open_paused(
         request.url.expose(),
-        move || interrupt_stop.load(Ordering::SeqCst) || interrupt_deadline.expired(),
+        // Pacote de vídeo recebido, mesmo durante a análise dos streams,
+        // cumpre o prazo antes de ele ser conferido: câmera lenta não é
+        // câmera sem pacotes.
+        move |watch: &open::Watch| {
+            if interrupt_deadline.running() && watch.video_packets_arrived() {
+                interrupt_deadline.meet();
+            }
+            interrupt_stop.load(Ordering::SeqCst) || interrupt_deadline.expired()
+        },
         open_options(config, transport),
     );
     let mut input = match opened {
@@ -510,14 +533,22 @@ fn session(
         Err(e) => return lost(Phase::Setup, Failure::Ffmpeg(e)),
     };
 
-    // O prazo do primeiro pacote começa com o `PLAY`. Esgotado, o callback de
-    // interrupção faz o FFmpeg desistir da leitura em andamento.
+    // O prazo do primeiro pacote começa com o `PLAY`. Esgotado sem pacote de
+    // vídeo, o callback de interrupção faz o FFmpeg desistir da leitura em
+    // andamento.
     deadline.start(NO_PACKET_TIMEOUT);
+    let phase_now = || {
+        if deadline.met() {
+            Phase::Streaming
+        } else {
+            Phase::AwaitingVideo
+        }
+    };
     let after_play = |e: ff::Error| {
         if stop.load(Ordering::SeqCst) {
             SessionEnd::Stopped
         } else {
-            lost(Phase::AwaitingVideo, failure_of(e, &deadline))
+            lost(phase_now(), failure_of(e, &deadline))
         }
     };
     if let Err(e) = input.play() {
@@ -577,7 +608,7 @@ fn session(
     // Vigilância do hardware: sem quadro dentro do prazo ou com cópias da GPU
     // falhando em sequência, a sessão volta para software.
     let mut watchdog = HwWatchdog::default();
-    let mut phase = Phase::AwaitingVideo;
+    let mut phase = phase_now();
 
     loop {
         if stop.load(Ordering::SeqCst) {
@@ -603,7 +634,7 @@ fn session(
         }
         if phase != Phase::Streaming {
             phase = Phase::Streaming;
-            deadline.clear();
+            deadline.meet();
         }
         // Pacote corrompido não derruba a sessão: o decodificador se recupera
         // no próximo quadro-chave.
@@ -1062,10 +1093,14 @@ mod tests {
         assert!(!d.expired(), "sem prazo antes do PLAY");
         d.start(Duration::ZERO);
         assert!(d.expired());
-        d.clear();
+        assert!(d.running() && !d.met());
+        d.meet();
         assert!(!d.expired(), "o primeiro pacote cancela o prazo");
+        assert!(!d.running() && d.met());
+
+        let d = Deadline::new();
         d.start(Duration::from_secs(60));
-        assert!(!d.expired());
+        assert!(!d.expired() && d.running());
     }
 
     #[test]
@@ -1089,7 +1124,7 @@ mod tests {
     // Reserva UDP contra um servidor RTSP falso, sem Docker: cobre o que o
     // MediaMTX não imita (aceitar o PLAY por TCP e não mandar nada, fechar no
     // SETUP).
-    use crate::fake_rtsp::{TcpSetup, fake_rtsp};
+    use crate::fake_rtsp::{SLOW_PACKET_INTERVAL, TcpSetup, fake_rtsp};
 
     /// Abre `url` com o registro de tentativas ligado e espera o primeiro
     /// `Reconnecting` ou `Failed`. Devolve os transportes tentados, os estados
@@ -1167,6 +1202,60 @@ mod tests {
         assert!(
             matches!(states.last(), Some(PlayerState::Reconnecting { .. })),
             "{states:?}"
+        );
+    }
+
+    #[test]
+    fn camera_tcp_lenta_com_pacotes_chegando_nao_tenta_udp() {
+        use rtsp_viewer_core::domain::{CameraId, RtspUrl};
+        use std::sync::mpsc;
+
+        // Poucos quadros por segundo e sem taxa de quadros conhecida: a
+        // análise dos streams junta 30 quadros antes de terminar, mais de 5 s
+        // depois do `PLAY`. Pacotes chegando não são "sem pacotes".
+        let (url, log) = fake_rtsp(TcpSetup::AcceptSlow);
+        assert!(SLOW_PACKET_INTERVAL * 30 > NO_PACKET_TIMEOUT);
+        let player = logging_player();
+        let attempts = player.config.attempts.clone().unwrap();
+        let parsed = RtspUrl::parse(&url).unwrap().url;
+        let request = StreamRequest {
+            camera_id: CameraId::generate(),
+            url: parsed.with_credentials(None, None),
+            display_url: parsed.to_string(),
+        };
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let mut handle = player.start(
+            request,
+            Box::new(move |e| {
+                let _ = tx.lock().unwrap().send(e);
+            }),
+        );
+        let until = Instant::now() + NO_PACKET_TIMEOUT + Duration::from_secs(4);
+        let mut states = vec![];
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            if let Ok(PlayerEvent::State(s)) = rx.recv_timeout(left) {
+                states.push(s);
+            }
+        }
+        assert_eq!(states, [PlayerState::Connecting], "sem erro nem reconexão");
+        assert_eq!(*attempts.lock().unwrap(), [Transport::Tcp]);
+        let seen = log.lock().unwrap().clone();
+        assert!(!seen.contains(&"SETUP udp".to_string()), "{seen:?}");
+
+        // Parar continua encerrando em até 1 s.
+        let t = Instant::now();
+        handle.stop();
+        let mut stopped = false;
+        while let Ok(e) = rx.recv_timeout(Duration::from_secs(1)) {
+            if e == PlayerEvent::State(PlayerState::Stopped) {
+                stopped = true;
+                break;
+            }
+        }
+        assert!(
+            stopped && t.elapsed() < Duration::from_secs(1),
+            "não parou em 1 s"
         );
     }
 
