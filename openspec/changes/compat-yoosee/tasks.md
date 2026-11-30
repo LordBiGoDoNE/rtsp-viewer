@@ -38,28 +38,28 @@ sim. Merges dependem da aprovação do pacote final.
 
 ## 2. Câmera falsa só UDP e reserva UDP no desktop (`task/compat-yoosee/udp-desktop`, base: grupo 1)
 
-- [ ] 2.1 `test-camera/compose.yaml` (D5):
+- [x] 2.1 `test-camera/compose.yaml` (D5):
   - serviço `mediamtx-udp` em `:8556`, com `rtspTransports: [udp]` e RTP/RTCP
     em `8010`/`8011`;
   - caminhos `onvif1` e `onvif2` publicados por `ffmpeg`;
   - usuário `admin`, senha fictícia `yoosee123`;
   - `test-camera/README.md` atualizado.
-- [ ] 2.2 Reserva UDP no `media` (D3):
+- [x] 2.2 Reserva UDP no `media` (D3):
   - decisão pura `should_try_udp` sobre o erro e a fase da tentativa, com
     testes unitários de cada caso, inclusive autenticação, 404, sem vídeo,
     codec e porta fechada;
   - reabertura por UDP na mesma sessão;
   - 5 s sem pacotes depois do `PLAY`;
   - opções UDP de baixa latência.
-- [ ] 2.3 Memória do transporte por câmera, em memória e chaveada pela URL
+- [x] 2.3 Memória do transporte por câmera, em memória e chaveada pela URL
   sem credenciais. "Informações" mostra "Transporte: TCP/UDP". Teste de que o
   `cameras.json` não muda.
-- [ ] 2.4 Testes de integração contra a câmera falsa:
+- [x] 2.4 Testes de integração contra a câmera falsa:
   - `/onvif1` só UDP abre por UDP;
   - `/h264` continua em TCP;
   - senha errada no só UDP dá erro de autenticação sem laço;
   - reabrir começa pelo transporte lembrado.
-- [ ] 2.5 CI: `desktop-linux` sobe o `mediamtx-udp` e roda os testes do 2.4.
+- [x] 2.5 CI: `desktop-linux` sobe o `mediamtx-udp` e roda os testes do 2.4.
   ADR 0002 com a reserva UDP e o aviso do firewall do Windows.
 
 ## 3. Reserva UDP no Android (`task/compat-yoosee/udp-android`, base: grupo 2)

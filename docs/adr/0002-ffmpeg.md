@@ -73,3 +73,68 @@ licença do FFmpeg.
   mínimo próprio (spec separada).
 - No Linux o app usa o FFmpeg da distribuição; versões diferentes são cobertas
   pela detecção de versão do binding.
+
+## Adendo 2026-11-28: reserva UDP (spec `compat-yoosee`)
+
+### Contexto
+
+Câmeras baratas, como as Yoosee, às vezes recusam o RTP intercalado no TCP,
+que o player usa desde o MVP. O usuário não deve precisar escolher o
+transporte.
+
+### Decisão
+
+- **Abertura em duas etapas:** o player abre com `initial_pause=1`, o que faz
+  conexão, `DESCRIBE` e `SETUP`; depois pede o `PLAY` (`av_read_play`) e só então
+  lê os primeiros pacotes (`avformat_find_stream_info`). O `ffmpeg-next` não
+  expõe essa sequência; ela fica em `crates/media/src/open.rs`, junto do
+  `unsafe` do hardware (`hw.rs`). Separar as etapas diz em que fase uma falha
+  aconteceu.
+- **TCP primeiro.** Falha de transporte antes do primeiro pacote de vídeo
+  reabre na hora, uma vez, pelo outro transporte. Conta como falha de transporte:
+  - no `SETUP`, status RTSP que não seja 401, 403 ou 404 (o 461 chega como
+    `EPROTONOSUPPORT`) ou a conexão fechada pela câmera;
+  - depois do `PLAY`, nenhum pacote de vídeo em 5 s (prazo no callback de
+    interrupção) ou a conexão perdida. O prazo vale só enquanto nenhum pacote
+    de vídeo chegou: o callback confere o `AVSTREAM_EVENT_FLAG_NEW_PACKETS` dos
+    streams de vídeo, inclusive durante o `avformat_find_stream_info`, que
+    passa de 5 s em câmeras de poucos quadros por segundo sem taxa de quadros
+    no SDP nem no SPS. Câmera lenta não é câmera sem pacotes.
+- **Sem reserva:** autenticação, caminho inexistente, sem vídeo, codec não
+  suportado e falha de conexão TCP. O RTSP usa TCP nos dois transportes, então
+  o UDP não ajuda quando a porta não responde.
+- **Opções UDP:** as de baixa latência, mais `reorder_queue_size=128`,
+  `max_delay=100000` (100 ms) e `buffer_size` de 2 MiB. As portas locais seguem
+  o padrão do FFmpeg, que manda pacotes de "furo" do NAT a partir delas.
+- **Memória:** o transporte que deu o primeiro quadro fica num mapa do
+  `FfmpegPlayer`, chaveado pela URL sem credenciais, durante a vida do
+  processo. Nada vai para disco.
+- **Informação:** `StreamInfo` ganha `transport`, e "Informações" mostra
+  "Transporte: TCP" ou "Transporte: UDP". A escolha continua no adaptador; o
+  `core` só carrega o dado.
+
+### Consequências
+
+- **Firewall do Windows:** na primeira conexão UDP, o Windows pode perguntar se
+  libera o `rtsp-viewer.exe`. Negado, o RTP não chega, e o player mostra
+  "Câmera inacessível: nenhum pacote de vídeo em 5 s". O app não instala regra
+  de firewall. A explicação para o usuário entra no `README.md` do projeto no
+  grupo 4 da spec (tarefa 4.1).
+- **Imprecisão aceita no `SETUP`:** a fase `Setup` cobre conexão, `DESCRIBE` e
+  `SETUP`, porque o `avformat_open_input` faz os três. Um 400, outro 4xx, 5xx
+  ou resposta inválida no `DESCRIBE`, que não depende do transporte, também
+  gera uma tentativa pelo outro transporte. Ela é inútil, mas limitada a uma
+  por abertura e rápida; separar o `DESCRIBE` exigiria reimplementar o
+  cliente RTSP do FFmpeg.
+- **Custo para quem funciona por TCP:** nenhum. A reserva só entra depois de
+  uma falha, e o `PLAY` separado não acrescenta ida e volta na rede.
+- **Custo para câmeras só UDP:** a primeira abertura paga a recusa do TCP, que
+  é rápida no caso do 461. No caso "aceita TCP e não manda nada", paga os 5 s.
+  As aberturas seguintes, com o app aberto, começam pelo UDP.
+- **Câmera falsa:** o `mediamtx-udp` (`test-camera/`) recusa o TCP com 461. No
+  Docker Desktop do Windows, o RTP por UDP não volta do contêiner para o host,
+  então os testes UDP rodam no CI Linux e no `act`, e os testes no Windows
+  ficam sem `RTSP_TEST_UDP_BASE`. Os casos que o MediaMTX não imita (aceitar o
+  `PLAY` por TCP e não mandar nada, fechar no `SETUP`) têm um servidor RTSP
+  falso nos testes do `player`.
+

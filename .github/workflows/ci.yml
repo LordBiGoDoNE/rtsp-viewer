@@ -52,15 +52,19 @@ jobs:
       - name: Câmera falsa (MediaMTX + ffmpeg)
         working-directory: .
         run: |
-          docker compose -f test-camera/compose.yaml up -d --wait mediamtx
+          docker compose -f test-camera/compose.yaml up -d --wait mediamtx mediamtx-udp
           docker compose -f test-camera/compose.yaml up -d
           echo "RTSP_TEST_COMPOSE=$PWD/test-camera/compose.yaml" >> "$GITHUB_ENV"
-          # No act o job roda num contêiner; a câmera fica no host.
+          # No act o job roda num contêiner; a câmera fica no host. O RTP por
+          # UDP chega porque o act usa a rede do host do Docker.
           if [ -n "$ACT" ]; then
-            echo "RTSP_TEST_BASE=rtsp://host.docker.internal:8554" >> "$GITHUB_ENV"
+            host=host.docker.internal
           else
-            echo "RTSP_TEST_BASE=rtsp://localhost:8554" >> "$GITHUB_ENV"
+            host=localhost
           fi
+          echo "RTSP_TEST_BASE=rtsp://$host:8554" >> "$GITHUB_ENV"
+          # Câmera só UDP, que imita uma Yoosee (design D5 da compat-yoosee).
+          echo "RTSP_TEST_UDP_BASE=rtsp://$host:8556" >> "$GITHUB_ENV"
 
       - name: Testes (inclusive player contra a câmera falsa)
         run: cargo test --workspace --locked
