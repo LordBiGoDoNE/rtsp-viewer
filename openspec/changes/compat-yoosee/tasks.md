@@ -64,23 +64,24 @@ sim. Merges dependem da aprovação do pacote final.
 
 ## 3. Reserva UDP no Android (`task/compat-yoosee/udp-android`, base: grupo 2)
 
-- [ ] 3.1 `shouldTryUdp` pura no `app/player`, com testes JVM dos mesmos casos
+- [x] 3.1 `shouldTryUdp` pura no `app/player`, com testes JVM dos mesmos casos
   do 2.2 (D4).
-- [ ] 3.2 `Media3Engine` e `PlayerController`:
+- [x] 3.2 `Media3Engine` e `PlayerController`:
   - nova fonte com `setForceUseRtpTcp(false)` na reserva;
   - 5 s sem dados depois do `PLAY`;
   - prazo do primeiro quadro contado a partir da tentativa que conectou;
   - sessões antigas ignoradas;
   - parar em até 1 s, também durante a reserva.
   - Testes JVM com motor falso e tempo virtual.
-- [ ] 3.3 Memória do transporte no `AppContainer` e linha "Transporte" em
+- [x] 3.3 Memória do transporte no `AppContainer` e linha "Transporte" em
   "Informações", com teste de UI.
 - [ ] 3.4 Testes instrumentados contra a câmera falsa só UDP:
-  - no celular;
-  - no emulador do `android-device`, se o UDP atravessar o NAT do emulador
+  - [x] no celular (2026-11-29, SM-A566E: `ReservaUdpTest` e
+    `Media3EngineTest` verdes, com o MediaMTX só UDP nativo e `udpVideo`);
+  - [ ] no emulador do `android-device`, se o UDP atravessar o NAT do emulador
     (D4); senão, só no celular, com a decisão registrada no design.
   - O CI sobe o `mediamtx-udp`.
-- [ ] 3.5 ADR 0006 com a reserva UDP do Android.
+- [x] 3.5 ADR 0006 com a reserva UDP do Android.
 
 ## 4. Fechamento (`task/compat-yoosee/fechamento`, base: grupo 3)
 

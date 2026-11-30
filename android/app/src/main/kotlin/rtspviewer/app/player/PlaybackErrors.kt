@@ -7,6 +7,12 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
+import java.io.EOFException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import rtspviewer.core.application.StreamError
 import rtspviewer.core.domain.redactCredentials
 
@@ -77,6 +83,45 @@ fun tracksFailure(tracks: Tracks): StreamError? {
         else -> null
     }
 }
+
+/**
+ * A falha pode ser do transporte e vale tentar o outro, uma vez (design D4 da
+ * `compat-yoosee`)? O controlador só pergunta antes de chegar dado de vídeo.
+ * A spec chama a decisão de `shouldTryUdp`; ela vale também para voltar ao TCP
+ * quando o transporte lembrado era UDP.
+ *
+ * - Sim: status RTSP no `SETUP` que não seja 401, 403 ou 404, como 461
+ *   "Unsupported Transport", ou a conexão fechada pela câmera depois de
+ *   aceitar (fim do stream, conexão derrubada).
+ * - Não: autenticação, caminho inexistente, sem vídeo, codec não suportado e
+ *   falha ao conectar (porta fechada, câmera desligada, prazo do `connect`). O
+ *   RTSP usa TCP nos dois transportes: sem conexão, o UDP não ajuda.
+ */
+@OptIn(UnstableApi::class)
+fun shouldTryUdp(e: PlaybackException): Boolean {
+    when (mapPlaybackError(e)) {
+        is StreamError.AuthenticationFailed, is StreamError.UnsupportedCodec, is StreamError.NoVideo -> return false
+        else -> Unit
+    }
+    val chain = causes(e).toList()
+    val status = chain.firstNotNullOfOrNull { c ->
+        (c as? RtspMediaSource.RtspPlaybackException)?.message?.let(RTSP_STATUS::find)
+    }
+    if (status != null) {
+        val (method, code) = status.destructured
+        return method == "SETUP" && code.toInt() !in NOT_TRANSPORT_STATUS
+    }
+    if (chain.any { it is ConnectException || it is NoRouteToHostException || it is UnknownHostException || it is SocketTimeoutException }) {
+        return false
+    }
+    return chain.any { it is EOFException || it is SocketException }
+}
+
+/** `SETUP 461`, `DESCRIBE 404`… (mensagem do `RtspClient` do Media3 1.11). */
+private val RTSP_STATUS = Regex("""\b([A-Z_]+) (\d{3})\b""")
+
+/** Status que não dependem do transporte: autenticação e caminho. */
+private val NOT_TRANSPORT_STATUS = setOf(401, 403, 404)
 
 /** `DESCRIBE 401`, `SETUP 401`… (RtspClient do Media3 1.11). */
 private val AUTH_FAILED = Regex("""\b401\b""")

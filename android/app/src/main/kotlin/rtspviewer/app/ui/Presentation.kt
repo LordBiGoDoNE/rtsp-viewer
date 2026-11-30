@@ -57,6 +57,7 @@ object Texts {
             add("Codec: ${info.codec}")
             add("Resolução: ${info.width}x${info.height}")
             add("Decodificação: ${info.decodeLabel}")
+            add("Transporte: ${info.transport.label}")
         }
         add("Endereço: ${redactCredentials(displayUrl)}")
     }

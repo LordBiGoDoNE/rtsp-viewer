@@ -99,8 +99,9 @@ o teste com uma câmera dele.
   - `RtspMediaSource.RtspPlaybackException` ou erro de status RTSP no
     `SETUP`;
   - nenhum dado em 5 s depois do `PLAY`.
-  - Sem `force`, o Media3 usa UDP e, se nada chegar, ele mesmo volta ao TCP
-    depois do prazo dele; o app não depende disso.
+  - Sem `force`, o Media3 usa UDP e volta sozinho ao TCP, na mesma tentativa,
+    com 461 no `SETUP` por UDP ou sem pacote UDP no prazo dele. O app não
+    depende disso, mas mostra e lembra o transporte efetivo (abaixo).
 - **Sem reserva:** as mesmas exceções do desktop. A decisão é uma função pura
   (`shouldTryUdp`), com testes JVM.
 - **Memória:** a mesma do desktop, em memória, no `AppContainer` durante a
@@ -117,6 +118,74 @@ o teste com uma câmera dele.
   - Ressalva: o UDP do emulador passa pelo NAT do emulador. Se o RTP por UDP
     não atravessar esse NAT, o teste instrumentado UDP roda só no celular, e o
     CI cobre a decisão no JVM. Isso é decidido no grupo 3 e registrado aqui.
+  - **Decisão do grupo 3 (2026-11-28):**
+    - No emulador do CI, a câmera só UDP verifica a troca de transporte: o 461
+      leva ao UDP, e a senha errada não troca.
+    - O vídeo por UDP é exigido só com o argumento `udpVideo`, no celular com
+      o MediaMTX rodando direto no PC.
+    - Motivo: a câmera falsa do Docker manda o RTP para o gateway da rede do
+      Docker, onde o emulador não escuta. No Docker Desktop do Windows,
+      acontece o mesmo com o celular.
+    - Os casos que o MediaMTX não imita (aceitar o `PLAY` por TCP sem mandar
+      nada, fechar no `SETUP`) usam um servidor RTSP falso no processo de
+      teste, no emulador e no celular.
+- **Sinais usados (grupo 3):**
+  - **Conexão:** a timeline da sessão (resposta ao `DESCRIBE`) marca a
+    conexão. Os 5 s contam daí, o que é poucos milissegundos antes do `PLAY`.
+    Falha de conexão nunca dá esse sinal, então não dispara a reserva.
+    - O `RtspMediaSource` (1.11) publica antes, no `prepare`, uma timeline
+      provisória (`Window.isPlaceholder`); ela é ignorada. Sem isso, uma
+      câmera lenta para responder ao `DESCRIBE` (mais de 5 s) trocava de
+      transporte sem ter conectado (revisão do grupo 3, visto no celular).
+  - **Transporte efetivo (revisão do grupo 3, 2026-11-29):**
+    - Escolha: detectar a volta interna do Media3 ao TCP, em vez de
+      impedi-la. O 461 ao `SETUP` por UDP não tem opção de configuração, e um
+      prazo maior só no UDP mudaria também a detecção de queda no meio do
+      vídeo.
+    - Como: no 1.11, o `RtspClient` só conecta no `start()` e no
+      `retryWithRtpTcp()`. Na tentativa UDP, uma segunda conexão RTSP pelo
+      `RtspSockets` é a volta ao TCP: o motor avisa o controlador, e
+      "Informações" e a memória passam a dizer TCP.
+    - A volta interna já tentou os dois transportes: conta como a troca da
+      abertura, e a falha seguinte segue a reconexão normal.
+    - Limite: depende de como o `RtspClient` do 1.11 abre conexões; o teste
+      instrumentado com 461 ao UDP cobre a regressão ao atualizar o Media3.
+  - **Conexão fechada no `SETUP`:** no 1.11 ela não chega ao player como erro
+    (visto no celular); a troca vem da espera de 5 s sem dados.
+  - **Dados:** a entrada de bytes no app (`TrafficStats` do próprio UID)
+    marca a chegada de dados, nos dois transportes. O buffer do Media3 não
+    serve: ele descarta as amostras até o primeiro quadro-chave, e um GOP
+    longo pareceria "sem dados".
+    - O contador vem de um cache, atualizado a cada ~1 s (celular, Android
+      17). A primeira mudança depois da conexão trazia o que a sessão
+      anterior recebeu antes de fechar (centenas de KB) e cancelava a espera
+      de 5 s; a câmera sem dados terminava em "Formato não suportado", sem
+      reserva (revisão do grupo 3, 2026-11-29, reproduzido no celular).
+    - Regra (`DataSignal`, revista na reverificação do grupo 3): a primeira
+      mudança do contador em até 1,5 s depois da conexão vira a linha de base
+      (é onde a sobra aparece); depois disso, uma única leitura com 4 KB ou
+      mais acima da base conta como dados. A versão anterior exigia duas
+      leituras crescentes depois da base, e uma câmera TCP que começasse a
+      mandar dados ~2 s depois da conexão passava dos 5 s sem sinal e trocava
+      para UDP sem necessidade.
+    - Defasagem e margem real: com o cache, o sinal chega até ~1,3 s depois
+      dos dados (1 s de cache, 4 KB a 256 kbit/s, uma leitura de 200 ms). O
+      controlador espera os 5 s mais essa defasagem
+      (`VideoEngine.dataSignalDelayMs`, 1,5 s no `Media3Engine`): a decisão
+      "sem dados" sai 6,5 s depois da conexão. Dados de 256 kbit/s ou mais que
+      começam antes dos 5 s são vistos antes disso (teste JVM com o cache
+      simulado, em todas as fases).
+    - Volta interna do Media3 ao TCP: a espera recomeça na conexão nova. Sem
+      isso, a volta pelo prazo UDP dele (~5 s) deixava ao TCP só o resto dos
+      6,5 s, e uma câmera lembrada como UDP que só funciona por TCP nunca
+      tocaria. Custo: nessa volta, a decisão pode sair até ~11,5 s depois da
+      primeira conexão; ela acontece no máximo uma vez por tentativa.
+    - Limites: tráfego de outro recurso do app durante a espera (busca ONVIF,
+      outra câmera aberta) conta como dados; com cache mais longo que ~1,5 s,
+      a sobra pode contar como dado; câmera abaixo de 256 kbit/s que começa
+      logo antes dos 5 s pode não ser vista a tempo.
+  - **Sem contagem:** se o aparelho não tiver contagem de bytes, a espera de
+    5 s não age, e vale o comportamento anterior.
 
 ### D5. Câmera falsa "Yoosee"
 
