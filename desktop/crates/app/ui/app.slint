@@ -374,6 +374,12 @@ export component AppWindow inherits Window {
                             root.choose-vendor(i);
                         }
                     }
+                    Text {
+                        text: "Na Yoosee, use o usuário admin e a senha do dispositivo, definida no app Yoosee.";
+                        color: Theme.color-text-muted;
+                        font-size: Theme.font-size-small;
+                        wrap: word-wrap;
+                    }
                     HorizontalLayout {
                         alignment: end;
                         AppButton {
@@ -611,6 +617,11 @@ export component AppWindow inherits Window {
                         }
                         Text {
                             text: "• o ONVIF está ativo na câmera (na Tapo, crie a \"Conta da câmera\" no app Tapo);";
+                            color: Theme.color-text-muted;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "• na Yoosee, você usa o usuário admin e a senha do dispositivo, definida no app Yoosee;";
                             color: Theme.color-text-muted;
                             wrap: word-wrap;
                         }

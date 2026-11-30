@@ -15,6 +15,7 @@ enum class Vendor(val label: String, private val mainPath: String, private val s
     Reolink("Reolink", "/h264Preview_01_main", "/h264Preview_01_sub"),
     Uniview("Uniview", "/media/video1", "/media/video2"),
     Axis("Axis", "/axis-media/media.amp", null),
+    Yoosee("Yoosee", "/onvif1", "/onvif2"),
     ;
 
     /**

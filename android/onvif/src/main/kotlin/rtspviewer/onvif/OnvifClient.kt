@@ -40,8 +40,8 @@ data class OnvifConfig(
     val probeConnectTimeoutMs: Long = 1_000,
 ) {
     companion object {
-        /** Portas ONVIF usuais, na ordem de preferência (2020 é a da TP-Link Tapo). */
-        val DEFAULT_PORTS = listOf(80, 2020, 8000, 8080, 8899)
+        /** Portas ONVIF usuais, na ordem de preferência (2020 é a da TP-Link Tapo e 5000, a da Yoosee). */
+        val DEFAULT_PORTS = listOf(80, 2020, 5000, 8000, 8080, 8899)
     }
 }
 

@@ -96,6 +96,9 @@ private fun Fields(form: FormState, vm: AppViewModel) {
     }
 }
 
+/** Dica da escolha de fabricante (design/telas.md, seção 2.1). */
+internal const val YOOSEE_HINT = "Na Yoosee, use o usuário admin e a senha do dispositivo, definida no app Yoosee."
+
 @Composable
 private fun VendorChoice(form: FormState, vm: AppViewModel) {
     Text(
@@ -108,6 +111,7 @@ private fun VendorChoice(form: FormState, vm: AppViewModel) {
     for (vendor in Vendor.entries) {
         SecondaryButton(vendor.label, { vm.chooseVendor(vendor) }, Modifier.fillMaxWidth())
     }
+    Text(YOOSEE_HINT, style = MaterialTheme.typography.bodySmall, color = Tokens.Colors.textMuted)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         QuietButton("Cancelar", vm::cancelLookup)
     }

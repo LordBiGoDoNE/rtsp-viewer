@@ -25,16 +25,16 @@ sim. Merges dependem da aprovação do pacote final.
 
 ## 1. Yoosee e porta 5000 (`task/compat-yoosee/fabricante`, base: épica)
 
-- [ ] 1.1 `Vendor::Yoosee` no `core` do desktop e `Vendor.Yoosee` no `core`
+- [x] 1.1 `Vendor::Yoosee` no `core` do desktop e `Vendor.Yoosee` no `core`
   do Android (D1): rótulo, `/onvif1` e `/onvif2`, porta 554 ou a digitada.
   Os testes repetem os casos nos dois núcleos.
-- [ ] 1.2 Porta 5000 em `DEFAULT_PORTS` no `onvif` do desktop e do Android
+- [x] 1.2 Porta 5000 em `DEFAULT_PORTS` no `onvif` do desktop e do Android
   (D2), com teste de integração: simulador na porta 5000 encontrado só com o
   IP, sem aumentar o prazo da consulta.
-- [ ] 1.3 Escolha de fabricante com "Yoosee" no fim da lista e dica da senha
+- [x] 1.3 Escolha de fabricante com "Yoosee" no fim da lista e dica da senha
   da Yoosee nas telas de busca e de escolha de fabricante (Slint e Compose).
   Testes de UI dos dois apps.
-- [ ] 1.4 `design/telas.md`: lista de fabricantes e dica da Yoosee.
+- [x] 1.4 `design/telas.md`: lista de fabricantes e dica da Yoosee.
 
 ## 2. Câmera falsa só UDP e reserva UDP no desktop (`task/compat-yoosee/udp-desktop`, base: grupo 1)
 

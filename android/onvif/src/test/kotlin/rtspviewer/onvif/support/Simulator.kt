@@ -74,9 +74,9 @@ val UNRESTRICTED = rtspviewer.onvif.HostResolver { host -> InetAddress.getByName
 
 data class Prefixes(val env: String = "env", val tds: String = "tds", val trt: String = "trt", val tt: String = "tt")
 
-class Simulator(private val cfg: SimConfig) : AutoCloseable {
+class Simulator(private val cfg: SimConfig, bindPort: Int = 0) : AutoCloseable {
     private val executor: ExecutorService = Executors.newCachedThreadPool { r -> Thread(r).apply { isDaemon = true } }
-    private val server: HttpServer = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+    private val server: HttpServer = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), bindPort), 0)
     val requests = CopyOnWriteArrayList<String>()
 
     init {
