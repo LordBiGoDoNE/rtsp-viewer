@@ -36,6 +36,18 @@ A lista de câmeras fica no diretório de configuração do usuário (`%APPDATA%
 
 Câmeras ONVIF: em "Procurar câmeras" o app lista as câmeras da rede (busca de cerca de 3 s, só quando pedida, por multicast e também direto a cada endereço da sub-rede privada, porque algumas câmeras só respondem assim). Também dá para cadastrar digitando só o IP, com usuário e senha: o app pergunta à câmera as URLs dos streams principal e secundário. Sem ONVIF, o app oferece a lista de fabricantes. Na TP-Link Tapo, o usuário e a senha são os da "Conta da câmera" (app Tapo, configurações avançadas) e o ONVIF responde na porta 2020.
 
+Câmeras Yoosee:
+- **Usuário e senha:** `admin` e a senha do dispositivo, definida no app Yoosee.
+- **Cadastro só com o IP:** a consulta ONVIF tenta também a porta 5000, usada por essas câmeras.
+- **Sem ONVIF:** escolha "Yoosee" na lista de fabricantes. O app monta `rtsp://<IP>:554/onvif1` (principal) e `/onvif2` (secundário).
+- **Não verificado:** esses dados vêm de fontes da comunidade e ainda não foram conferidos numa Yoosee real. A nuvem P2P do app Yoosee (acesso fora da rede local) não é suportada: o app só fala RTSP na rede.
+
+Transporte do vídeo (desktop e Android):
+- **TCP primeiro:** o app tenta RTSP sobre TCP.
+- **Reserva UDP:** se a câmera recusar o TCP antes de mandar vídeo, ou não mandar nada, o app tenta uma vez por UDP, sem nenhuma configuração. Algumas câmeras baratas só entregam vídeo por UDP. A espera por dados é de 5 s depois do `PLAY` no desktop; no Android, a decisão sai cerca de 6,5 s depois da conexão (o contador de bytes do sistema atrasa até ~1,5 s), e até ~11,5 s quando o próprio player do Android já voltou sozinho ao TCP nessa tentativa.
+- **Memória:** o transporte que funcionou fica lembrado enquanto o app estiver aberto, nada vai para o disco, e "Informações" mostra "Transporte: TCP" ou "Transporte: UDP".
+- **Firewall do Windows:** na primeira conexão por UDP, o Windows pode perguntar se libera o `rtsp-viewer.exe`. Permita na rede privada; com o acesso negado, o vídeo por UDP não chega: o app trata a falta de pacotes como queda e fica em "Reconectando (tentativa N)…", tentando de novo pelo TCP e pelo UDP a cada tentativa, sem mostrar erro. Se uma câmera só UDP fica nesse estado no Windows, confira a regra do `rtsp-viewer.exe` no firewall.
+
 Atalhos: Enter abre a câmera selecionada; F11 ou duplo clique alternam a tela cheia; Esc sai da tela cheia e volta à lista.
 
 ## Medições (2026-11-24)
@@ -76,6 +88,33 @@ Feitas na spec `app-android`. Aparelho: celular do usuário (Galaxy A56, Android
 
 Método da latência: o celular tira a captura de tela (`screencap`) e anota a própria hora antes dela; a diferença de relógio entre celular e PC é medida por `adb shell date` (menor ida e volta: 55 a 90 ms) e a do contêiner da câmera falsa por `docker exec date` (ida e volta de 210 ms; diferença de 3 a 5 ms). Incerteza: cerca de ±0,15 s (metade das idas e voltas, mais o instante exato da captura dentro do `screencap`, que tende a superestimar a latência). A busca a partir do celular não encontrou o simulador ONVIF do PC nesta rede (o multicast do Wi-Fi não chegou ao PC, e no Windows a porta UDP 3702 do pedido direto é do serviço de descoberta do sistema); por isso o tempo de busca foi medido com a câmera real.
 
+## Medições (Yoosee e reserva UDP, 2026-11-29)
+
+Feitas na spec `compat-yoosee`. Desktop, máquina: a mesma das medições de 2026-11-24 (Windows 11, build release). Câmera falsa só UDP rodando direto no Windows (`test-camera/mediamtx-udp-windows.yml`, `rtsp://127.0.0.1:8557/onvif1`, H.264 720p com quadro-chave a cada 1 s, repassado da câmera falsa do Docker), simulador ONVIF na porta 5000. Ela responde 461 ao `SETUP` por TCP, então toda primeira abertura passa pela tentativa TCP recusada e depois pelo UDP.
+
+| Item | Resultado | Meta |
+| --- | --- | --- |
+| Primeira imagem, primeira abertura no processo (TCP recusado, depois UDP; 2 conexões RTSP por abertura) | 0,44 a 1,35 s, mediana 1,09 s (12 aberturas em processos novos, fase aleatória em relação ao quadro-chave); 0,51 a 0,72 s em outras 12 sem fase aleatória | até 2 s, sem contar a espera pelo quadro-chave da câmera |
+| Primeira imagem ao reabrir, já pelo UDP lembrado (1 conexão RTSP por abertura) | 0,45 a 1,20 s, mediana 0,70 s (12 aberturas, fase aleatória) | |
+| Referência: câmera falsa por TCP (`/h264`), mesmo método | 0,60 a 1,38 s, mediana 1,04 s (8 aberturas, fase aleatória) | |
+| Latência por UDP (relógio na imagem contra o relógio do sistema) | 0,06 a 0,08 s (8 amostras) | até 1 s |
+| Consulta ONVIF só com o IP, achando a porta 5000 | cerca de 0,07 s, com serviços HTTP sem ONVIF ocupando as portas 80 e 8080 da máquina | |
+
+Método: UI Automation sobre o app, com o mouse sobre a linha da câmera (prepara o decodificador, como num clique) e a abertura pela acessibilidade. A partir dela, capturas do centro da janela a cada ~17 ms; o valor é a primeira captura com o padrão colorido da câmera. A contagem de conexões vem das conexões TCP novas com a porta 8557 (inclusive em `TIME_WAIT`). A espera pelo quadro-chave (0 a 1 s) domina a variação: o custo da tentativa TCP recusada fica abaixo dela e não aparece separado (mínimos de 0,44 e 0,45 s com e sem a tentativa). Latência: captura da janela com a hora UTC do sistema anotada logo antes e logo depois; a diferença de relógio entre o contêiner que gera a imagem e o Windows, medida por `docker exec date`, foi de 0 a 15 ms (ida e volta de 218 a 264 ms). Incerteza: cerca de ±0,12 s. A imagem passa por um repasse a mais (câmera do Docker → MediaMTX nativo), incluído na latência.
+
+Limites: a câmera falsa está na própria máquina (`127.0.0.1`), então o UDP não passou pela rede nem pelo firewall do Windows. Nenhuma Yoosee real foi testada.
+
+Celular (Galaxy A56, Android 17, build `e2e`, no Wi-Fi da LAN), com a mesma câmera só UDP e o simulador ONVIF no PC, pelo IP do PC na rede:
+
+| Item | Resultado | Meta |
+| --- | --- | --- |
+| Primeira imagem, primeira abertura depois de iniciar o app (TCP recusado, depois UDP) | 0,47 a 1,09 s, mediana 0,78 s (8 aberturas, cada uma depois de `am force-stop`, fase aleatória); 1,18 s na primeira abertura depois de instalar | até 2 s, sem contar a espera pelo quadro-chave da câmera |
+| Primeira imagem ao reabrir, já pelo UDP lembrado | 0,91 s (1 abertura) | |
+| Referência: câmera falsa por TCP (`/h264`) | 0,58 s (1 abertura) | |
+| Latência por UDP | não medida: o usuário voltou a usar o celular antes dessa etapa | até 1 s |
+
+Método no celular: um script no próprio aparelho faz o toque (`input tap`) e, em seguida, capturas brutas da tela (`screencap` sem PNG, uma a cada ~0,3 s), anotando a hora do celular antes de cada uma; o valor vai do fim do `input tap` até a primeira captura com o padrão colorido. Incerteza: o intervalo entre capturas (o valor pode estar até ~0,3 s acima do real). Nas duas últimas aberturas frias, as conexões TCP do celular com a porta 8557 (`/proc/net/tcp6`, inclusive em `TIME_WAIT`) mostraram 2 conexões por abertura, a tentativa TCP e a UDP.
+
 ## Desenvolver (desktop)
 
 Pré-requisitos no Windows: Rust (rustup; a versão vem de `desktop/rust-toolchain.toml`), Build Tools do Visual Studio, LLVM (libclang) e Docker para a câmera falsa.
@@ -90,7 +129,11 @@ cargo run -p rtsp-viewer --release
 
 No Linux (Ubuntu 24.04): `sudo apt install pkg-config clang libclang-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libfontconfig1-dev libxkbcommon-dev`, depois `cargo test --workspace` em `desktop/`.
 
-Testes do player contra a câmera falsa: suba `test-camera/` (veja `test-camera/README.md`) e defina `RTSP_TEST_BASE=rtsp://localhost:8554` (e `RTSP_TEST_COMPOSE` com o caminho do `compose.yaml` para o teste de queda e retorno).
+Testes do player contra a câmera falsa: suba `test-camera/` (veja `test-camera/README.md`) e defina `RTSP_TEST_BASE=rtsp://localhost:8554` (e `RTSP_TEST_COMPOSE` com o caminho do `compose.yaml` para o teste de queda e retorno). Os testes com vídeo por UDP usam `RTSP_TEST_UDP_BASE`:
+- **No Linux:** a câmera só UDP do Docker serve, com `rtsp://localhost:8556`.
+- **No Windows:** o Docker Desktop não entrega o UDP. Rode o MediaMTX nativo (`./scripts/fetch-mediamtx.ps1` uma vez, depois `third_party\mediamtx\mediamtx.exe test-camera\mediamtx-udp-windows.yml`) e use `rtsp://127.0.0.1:8557`.
+
+Instrumentados do Android com a câmera só UDP: `-Pandroid.testInstrumentationRunnerArguments.rtspUdpBase=rtsp://<IP-do-PC>:8557`, mais `udpVideo=true` para exigir o vídeo por UDP (só no celular; o NAT do emulador não deixa o UDP passar).
 
 Simulador ONVIF (consulta e WS-Discovery multicast, apontando para a câmera falsa): `cargo run -p rtsp-viewer-onvif --example fake_onvif -- --port 8099` (usuário `admin`, senha `admin123`, fictícios). Diagnóstico de rede: `cargo run -p rtsp-viewer-onvif --example discover` (busca) ou `-- <ip[:porta]> <usuário>` com a senha na variável `ONVIF_PASSWORD`.
 

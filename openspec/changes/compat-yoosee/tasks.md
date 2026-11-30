@@ -75,30 +75,59 @@ sim. Merges dependem da aprovação do pacote final.
   - Testes JVM com motor falso e tempo virtual.
 - [x] 3.3 Memória do transporte no `AppContainer` e linha "Transporte" em
   "Informações", com teste de UI.
-- [ ] 3.4 Testes instrumentados contra a câmera falsa só UDP:
+- [x] 3.4 Testes instrumentados contra a câmera falsa só UDP:
   - [x] no celular (2026-11-29, SM-A566E: `ReservaUdpTest` e
     `Media3EngineTest` verdes, com o MediaMTX só UDP nativo e `udpVideo`);
-  - [ ] no emulador do `android-device`, se o UDP atravessar o NAT do emulador
+  - [x] no emulador do `android-device`, se o UDP atravessar o NAT do emulador
     (D4); senão, só no celular, com a decisão registrada no design.
+    Feito: o job `android-device` passou no PR #34 (head `ac4de27`) com
+    `rtspUdpBase=rtsp://10.0.2.2:8556` e sem `udpVideo` (troca no 461 e senha
+    errada sem troca); o vídeo por UDP fica exigido só no celular (D4).
   - O CI sobe o `mediamtx-udp`.
 - [x] 3.5 ADR 0006 com a reserva UDP do Android.
 
 ## 4. Fechamento (`task/compat-yoosee/fechamento`, base: grupo 3)
 
-- [ ] 4.1 README:
+- [x] 4.1 README:
   - Yoosee nas dicas de cadastro (porta 5000, `/onvif1`, usuário `admin`),
     marcada como não verificada numa câmera real;
   - reserva UDP e aviso do firewall do Windows;
   - fora do escopo: nuvem P2P da Yoosee.
-- [ ] 4.2 Roteiros `test-camera/roteiro.md` e `test-camera/roteiro-android.md`:
+- [x] 4.2 Roteiros `test-camera/roteiro.md` e `test-camera/roteiro-android.md`:
   seção "Yoosee", com a câmera falsa só UDP, o simulador na porta 5000 (com o
   comando) e, depois, uma Yoosee real.
 - [ ] 4.3 Medições com a câmera falsa só UDP, no desktop e no celular:
   - primeira imagem, contando a tentativa TCP recusada;
   - latência.
   - Metas: 2 s e 1 s.
-- [ ] 4.4 Ponta a ponta do agente no desktop e no celular:
+  - [x] no desktop (2026-11-29, build release, câmera só UDP nativa em
+    `127.0.0.1`): primeira imagem 0,44 a 1,35 s com a tentativa TCP
+    recusada, 0,45 a 1,20 s ao reabrir pelo UDP lembrado; latência 0,06 a
+    0,08 s (README, "Medições (Yoosee e reserva UDP, 2026-11-29)");
+  - [ ] no celular (2026-11-29, Galaxy A56, build `e2e`): primeira imagem
+    0,47 a 1,09 s com a tentativa TCP recusada (8 aberturas) e 0,91 s ao
+    reabrir (1 abertura). Falta a latência: o usuário voltou a usar o
+    celular antes dessa etapa.
+- [x] 4.4 Ponta a ponta do agente no desktop e no celular (ressalva no
+  subitem do celular):
   - cadastro só com o IP (porta 5000);
   - fabricante Yoosee;
   - vídeo por UDP;
   - câmeras atuais ainda em TCP.
+  - [x] no desktop (2026-11-29, UI Automation, configuração isolada): só o
+    IP achou o ONVIF na porta 5000 e cadastrou `/onvif1` e `/onvif2`;
+    "Yoosee" no fim da lista de fabricantes, com a dica, montou `/onvif1`;
+    vídeo com "Transporte: UDP" (2 conexões RTSP na primeira abertura, 1 ao
+    reabrir); `/h264` com "Transporte: TCP"; senha errada deu "Usuário ou
+    senha inválidos." com 1 conexão e sem reconectar, também com o app
+    recém-aberto; depois de reiniciar o app, de novo TCP e depois UDP, sem
+    transporte no `cameras.json`;
+  - [x] no celular (2026-11-29, Galaxy A56, build `e2e`, `uiautomator`):
+    só o IP do PC achou o ONVIF na porta 5000 e cadastrou `/onvif1`;
+    "Yoosee" no fim da lista de fabricantes, com a dica, montou `/onvif1`;
+    vídeo com "Transporte: UDP", também ao reabrir; `/h264` com
+    "Transporte: TCP"; senha errada deu "Usuário ou senha inválidos." sem
+    reconectar em 8 s. Não comprovado pela automação: que a reabertura
+    começa pelo UDP (a contagem de conexões pelo lado do celular só entrou
+    depois). No celular, isso está coberto só pelo teste instrumentado
+    `cameraSoUdpReproduzPorUdpEReabrirComecaPorUdp` (tarefa 3.4).

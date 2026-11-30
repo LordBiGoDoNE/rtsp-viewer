@@ -37,7 +37,15 @@ pelo gateway interno da rede do Docker e manda o RTP para lá, de onde ele não
 volta para o Windows. O vídeo por UDP chega a clientes que rodam num
 contêiner na rede do host do Docker, como no `act`, ou no Linux, como no CI.
 No Windows e no celular, o teste com vídeo por UDP usa o MediaMTX rodando
-direto no Windows (roteiros em `roteiro.md` e `roteiro-android.md`).
+direto no Windows, com a mesma câmera em `:8557` (RTP/RTCP em `8012`/`8013`),
+puxando o vídeo da câmera do Docker:
+
+```powershell
+./scripts/fetch-mediamtx.ps1      # uma vez; versão e SHA-256 fixos, fora do git
+third_party\mediamtx\mediamtx.exe test-camera\mediamtx-udp-windows.yml
+```
+
+Passo a passo em `roteiro.md` (seção 10) e `roteiro-android.md` (seção 5a).
 
 Os testes do player usam a câmera só UDP quando `RTSP_TEST_UDP_BASE` está
 definida, por exemplo `rtsp://localhost:8556`.
