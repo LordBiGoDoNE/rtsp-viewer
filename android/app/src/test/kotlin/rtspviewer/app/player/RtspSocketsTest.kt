@@ -5,6 +5,7 @@ import java.net.ServerSocket
 import java.net.SocketException
 import kotlin.concurrent.thread
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -20,6 +21,19 @@ class RtspSocketsTest {
             assertFalse(s.isClosed, "conexão estabelecida não é abortada")
             sockets.closeAll()
             assertTrue(s.isClosed)
+        }
+    }
+
+    @Test
+    fun contaAsConexoesPedidas() {
+        ServerSocket(0, 4, InetAddress.getLoopbackAddress()).use { server ->
+            val contagens = mutableListOf<Int>()
+            val sockets = RtspSockets(1_000) { contagens += it }
+            sockets.createSocket()
+            sockets.createSocket(server.inetAddress, server.localPort)
+            sockets.createSocket(server.inetAddress.hostAddress!!, server.localPort)
+            assertEquals(listOf(1, 2), contagens, "só as conexões RTSP contam")
+            sockets.closeAll()
         }
     }
 

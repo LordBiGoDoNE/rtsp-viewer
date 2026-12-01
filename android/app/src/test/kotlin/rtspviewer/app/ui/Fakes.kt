@@ -88,7 +88,7 @@ class FakeEngine : VideoEngine {
     var closes = 0
     var listener: VideoEngine.Listener? = null
 
-    override fun open(url: ConnectionUrl, listener: VideoEngine.Listener) {
+    override fun open(url: ConnectionUrl, transport: rtspviewer.app.player.Transport, listener: VideoEngine.Listener) {
         opened += url
         this.listener = listener
     }

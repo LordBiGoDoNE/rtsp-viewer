@@ -8,7 +8,9 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 use rtsp_viewer_core::domain::Password;
-use rtsp_viewer_onvif::{Credentials, DeviceService, OnvifClient, OnvifConfig, OnvifError};
+use rtsp_viewer_onvif::{
+    Credentials, DEFAULT_PORTS, DeviceService, OnvifClient, OnvifConfig, OnvifError,
+};
 use support::simulator::{SimAuth, SimConfig, SimProfile, Simulator};
 
 fn creds(cfg: &SimConfig) -> Credentials {
@@ -309,6 +311,30 @@ fn localiza_a_porta_onvif_entre_as_usuais() {
     });
     let found = c.locate("127.0.0.1", None).unwrap();
     assert_eq!(found.url, sim.device_url());
+}
+
+#[test]
+fn portas_usuais_incluem_a_5000_da_yoosee() {
+    assert_eq!(DEFAULT_PORTS, [80, 2020, 5000, 8000, 8080, 8899]);
+    assert_eq!(OnvifConfig::default().probe_ports, DEFAULT_PORTS.to_vec());
+}
+
+/// Câmera com ONVIF na porta 5000, como a Yoosee, achada só com o IP e com as
+/// portas padrão. Pulado se a 5000 da máquina já estiver em uso.
+#[test]
+fn localiza_yoosee_na_porta_5000_com_as_portas_padrao() {
+    if TcpListener::bind("127.0.0.1:5000").is_err() {
+        eprintln!("porta 5000 em uso; teste pulado");
+        return;
+    }
+    let sim = Simulator::start_on("127.0.0.1:5000", SimConfig::default());
+    let started = std::time::Instant::now();
+    let found = OnvifClient::new(OnvifConfig::default())
+        .locate("127.0.0.1", None)
+        .unwrap();
+    assert_eq!(found.url, sim.device_url());
+    assert!(found.url.contains(":5000/"), "{}", found.url);
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[test]

@@ -87,12 +87,30 @@ impl fmt::Display for DecodeMode {
     }
 }
 
+/// Transporte do RTP na conexão que está tocando. Só informa: a escolha do
+/// transporte é detalhe do adaptador de vídeo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Transport {
+    Tcp,
+    Udp,
+}
+
+impl fmt::Display for Transport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Transport::Tcp => "TCP",
+            Transport::Udp => "UDP",
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamInfo {
     pub codec: String,
     pub width: u32,
     pub height: u32,
     pub decode: DecodeMode,
+    pub transport: Transport,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

@@ -143,9 +143,74 @@ cd desktop; cargo run -p rtsp-viewer-onvif --example fake_onvif -- --port 8099
 5. Anote: se a busca achou a câmera, o tempo de cada etapa e qualquer mensagem
    inesperada. Não envie IP, usuário ou senha em issues ou PRs.
 
+## 10. Yoosee e reserva UDP (spec compat-yoosee)
+
+Preparação, em três terminais, com a câmera falsa do Docker no ar:
+
+1. Uma vez, baixe o MediaMTX para Windows (versão e SHA-256 fixos, fora do
+   git): `./scripts/fetch-mediamtx.ps1`.
+2. Câmera falsa só UDP, que imita uma Yoosee: ela recusa o TCP e entrega o
+   vídeo só por UDP (usuário `admin`, senha `yoosee123`, fictícios):
+   ```powershell
+   third_party\mediamtx\mediamtx.exe test-camera\mediamtx-udp-windows.yml
+   ```
+   Se o Windows perguntar sobre o firewall, permita na rede privada.
+3. Simulador ONVIF na porta 5000, como numa Yoosee, apontando para ela:
+   ```powershell
+   cd desktop
+   cargo run -p rtsp-viewer-onvif --example fake_onvif -- --port 5000 --user admin --pass yoosee123 --main "rtsp://{host}:8557/onvif1" --sub "rtsp://{host}:8557/onvif2"
+   ```
+
+Passos:
+
+1. "Adicionar câmera" com o nome "Yoosee", o endereço só `127.0.0.1` (sem
+   porta), usuário `admin` e senha `yoosee123` → "Salvar". **Esperado:**
+   "Consultando a câmera…" e a câmera cadastrada sem digitar URL. Em "Editar",
+   o endereço mostra `rtsp://127.0.0.1:8557/onvif1`: a consulta achou o ONVIF
+   na porta 5000.
+2. Abra a câmera. **Esperado:** o vídeo (com o relógio) aparece em até cerca de
+   2 s, sem mensagem de erro nem "Reconectando". Em "Informações":
+   "Transporte: UDP". Se o Windows perguntar sobre o firewall para o
+   `rtsp-viewer`, permita na rede privada.
+3. Volte à lista e abra de novo. **Esperado:** o vídeo volta, de novo com
+   "Transporte: UDP". O app lembrou o UDP e não tentou o TCP primeiro.
+4. Abra a "Falsa H.264" (`rtsp://127.0.0.1:8554/h264`). **Esperado:**
+   "Transporte: TCP", como antes.
+5. "Adicionar câmera" com o endereço `127.0.0.1:8557` (a porta do RTSP, onde
+   não há ONVIF), usuário `admin` e senha `yoosee123` → "Salvar". **Esperado:**
+   - a tela "Escolha o fabricante", com "Yoosee" no fim da lista e a dica da
+     senha da Yoosee;
+   - escolher "Yoosee" cadastra `rtsp://127.0.0.1:8557/onvif1`, e o vídeo abre
+     por UDP.
+6. Edite a câmera "Yoosee" com a senha errada e abra. **Esperado:** "Usuário ou
+   senha inválidos.", sem "Reconectando".
+7. Feche o app, abra de novo e abra a "Yoosee" (com a senha certa).
+   **Esperado:** o vídeo abre ("Transporte: UDP"), talvez um pouco mais devagar
+   na primeira vez, porque o app esqueceu o transporte ao fechar. No arquivo
+   `cameras.json` (pasta do `RTSP_VIEWER_CONFIG_DIR`) não aparece nada sobre
+   transporte nem "udp".
+8. Pare o MediaMTX (Ctrl+C) com a "Yoosee" aberta. **Esperado:** "Reconectando
+   (tentativa N)…". Suba de novo: o vídeo volta sozinho.
+
+**Com uma Yoosee real (quando tiver):**
+
+1. No app Yoosee, anote ou defina a senha do dispositivo. O usuário RTSP é
+   `admin`.
+2. "Procurar câmeras" e, se ela não aparecer, "Adicionar câmera" com só o IP
+   dela, usuário `admin` e a senha do dispositivo. **Esperado:** cadastro sem
+   digitar URL. Sem ONVIF, a escolha "Yoosee" monta `/onvif1` e `/onvif2`.
+3. Abra e anote:
+   - se o vídeo abriu e em quanto tempo;
+   - o "Transporte" mostrado;
+   - a latência percebida;
+   - qualquer mensagem inesperada.
+   Não envie IP, usuário ou senha em issues ou PRs.
+
 ## Depois do teste
 
 - Para limpar: apague a pasta indicada em `RTSP_VIEWER_CONFIG_DIR` e, no
   Gerenciador de Credenciais do Windows, as entradas terminadas em
   `.rtsp-viewer`.
 - `docker compose -f test-camera/compose.yaml down` para a câmera falsa.
+- Ctrl+C no MediaMTX nativo e no simulador ONVIF. Para remover o MediaMTX,
+  apague `third_party\mediamtx`.

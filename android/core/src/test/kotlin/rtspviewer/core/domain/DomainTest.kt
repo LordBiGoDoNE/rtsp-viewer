@@ -163,9 +163,16 @@ class VendorTest {
     }
 
     @Test
+    fun yooseeMontaOnvif1EOnvif2() {
+        val (m, s) = Vendor.Yoosee.streamUrls(addr("192.168.1.80"))
+        assertEquals("rtsp://192.168.1.80:554/onvif1", m.toString())
+        assertEquals("rtsp://192.168.1.80:554/onvif2", s.toString())
+    }
+
+    @Test
     fun ordemERotulosDaTela() {
         assertEquals(
-            listOf("TP-Link Tapo", "Hikvision", "Dahua / Intelbras / Amcrest", "Reolink", "Uniview", "Axis"),
+            listOf("TP-Link Tapo", "Hikvision", "Dahua / Intelbras / Amcrest", "Reolink", "Uniview", "Axis", "Yoosee"),
             Vendor.entries.map { it.label },
         )
     }

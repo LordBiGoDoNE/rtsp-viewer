@@ -1,0 +1,43 @@
+# Câmera falsa só UDP rodando direto no Windows (fora do Docker), para testar o
+# vídeo por UDP no app do Windows e no celular. No Docker Desktop, o RTP por UDP
+# vai para o gateway interno da rede do Docker e não chega a esses clientes.
+#
+# Puxa o vídeo da câmera falsa do Docker (compose.yaml) por TCP, sem
+# recodificar, e entrega só por UDP, como uma Yoosee que recusa TCP.
+#   ./scripts/fetch-mediamtx.ps1   (uma vez; versão e SHA-256 fixos)
+#   third_party\mediamtx\mediamtx.exe test-camera\mediamtx-udp-windows.yml
+# Caminhos: rtsp://<IP do PC>:8557/onvif1 (720p) e /onvif2 (360p).
+# Credenciais abaixo são fictícias e servem só para testar autenticação.
+logLevel: info
+
+rtsp: true
+rtspTransports: [udp]
+rtspAddress: :8557
+rtpAddress: :8012
+rtcpAddress: :8013
+rtmp: false
+hls: false
+webrtc: false
+srt: false
+api: false
+metrics: false
+playback: false
+
+authMethod: internal
+authInternalUsers:
+  - user: admin
+    pass: yoosee123
+    ips: []
+    permissions:
+      - action: read
+        path: onvif1
+      - action: read
+        path: onvif2
+
+paths:
+  onvif1:
+    source: rtsp://127.0.0.1:8554/h264
+    rtspTransport: tcp
+  onvif2:
+    source: rtsp://teste:teste123@127.0.0.1:8554/auth
+    rtspTransport: tcp

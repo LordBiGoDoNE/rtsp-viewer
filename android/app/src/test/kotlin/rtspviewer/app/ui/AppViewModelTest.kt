@@ -257,6 +257,23 @@ class AppViewModelTest {
     }
 
     @Test
+    fun semOnvifEscolherYooseeMontaOnvif1EOnvif2() = runTest(dispatcher) {
+        start()
+        resolver.answer = { throw ResolveError.NotOnvif() }
+        vm.openNewForm()
+        fill("", "192.168.0.80", "admin", "p1")
+        vm.save()
+        advanceUntilIdle()
+        assertEquals(FormPhase.ChooseVendor, state.form.phase)
+        vm.chooseVendor(Vendor.Yoosee)
+        advanceUntilIdle()
+        assertEquals(Screen.List, state.screen)
+        val saved = repository.saved.single()
+        assertEquals("rtsp://192.168.0.80:554/onvif1", saved.url.toString())
+        assertEquals("rtsp://192.168.0.80:554/onvif2", saved.substream.toString())
+    }
+
+    @Test
     fun semOnvifSemMotivoECancelarVoltaAoFormulario() = runTest(dispatcher) {
         start()
         resolver.answer = { throw ResolveError.NotOnvif() }

@@ -43,11 +43,14 @@ class TextsTest {
                 "Codec: video/avc",
                 "Resolução: 1920x1080",
                 "Decodificação: hardware (c2.qti.avc.decoder)",
+                "Transporte: TCP",
                 "Endereço: rtsp://192.168.0.10/s",
             ),
             Texts.info(info, "rtsp://192.168.0.10/s"),
         )
         assertEquals(listOf("Endereço: rtsp://192.168.0.10/s"), Texts.info(null, "rtsp://192.168.0.10/s"))
+        val udp = info.copy(transport = rtspviewer.app.player.Transport.Udp)
+        assertEquals("Transporte: UDP", Texts.info(udp, "rtsp://192.168.0.10/s")[3])
     }
 
     @Test
@@ -75,6 +78,11 @@ class TextsTest {
     @Test
     fun dicasELicencasDoAndroid() {
         assertEquals("• o celular está conectado ao Wi-Fi da mesma rede da câmera.", DISCOVERY_HINTS.last())
+        assertEquals(
+            "• na Yoosee, você usa o usuário admin e a senha do dispositivo, definida no app Yoosee;",
+            DISCOVERY_HINTS[2],
+        )
+        assertEquals("Na Yoosee, use o usuário admin e a senha do dispositivo, definida no app Yoosee.", YOOSEE_HINT)
         assertEquals(false, DISCOVERY_HINTS.any { "Firewall" in it }, "sem a dica do firewall do Windows")
         assertEquals(false, THIRD_PARTY_LICENSES.any { "Slint" in it })
         assertEquals(4, THIRD_PARTY_LICENSES.count { it.endsWith("Apache-2.0") })

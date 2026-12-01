@@ -16,10 +16,19 @@ import javax.net.SocketFactory
  * conexão tem prazo ([connectTimeoutMs]) e [closeAll] fecha, de qualquer
  * thread, os sockets abertos ou ainda conectando (o `connect` em andamento
  * falha na hora). Depois de [closeAll], novas conexões são recusadas.
+ *
+ * [onConnection] recebe, na thread que conecta, o número de conexões RTSP
+ * pedidas até agora (1 na primeira). No Media3 1.11 só dois caminhos do
+ * `RtspClient` conectam: `start()`, uma vez por player, e `retryWithRtpTcp()`,
+ * a volta do UDP para o TCP. Uma segunda conexão é essa volta (design D4).
  */
-internal class RtspSockets(private val connectTimeoutMs: Int) : SocketFactory() {
+internal class RtspSockets(
+    private val connectTimeoutMs: Int,
+    private val onConnection: (count: Int) -> Unit = {},
+) : SocketFactory() {
     private val sockets = mutableSetOf<Socket>()
     private var closed = false
+    private var connections = 0
 
     override fun createSocket(): Socket = track(Socket())
 
@@ -44,6 +53,7 @@ internal class RtspSockets(private val connectTimeoutMs: Int) : SocketFactory() 
 
     private fun connect(remote: SocketAddress, local: SocketAddress? = null): Socket {
         val socket = track(Socket())
+        onConnection(synchronized(sockets) { ++connections })
         try {
             local?.let(socket::bind)
             socket.connect(remote, connectTimeoutMs)

@@ -10,6 +10,7 @@ import rtspviewer.app.infrastructure.KeystoreSecretCipher
 import rtspviewer.app.infrastructure.OnvifStreamResolver
 import rtspviewer.app.infrastructure.androidCameraDiscovery
 import rtspviewer.app.player.Media3Engine
+import rtspviewer.app.player.TransportMemory
 import rtspviewer.app.ui.AppPorts
 import rtspviewer.core.application.CameraDiscovery
 import rtspviewer.core.application.DiscoveredCamera
@@ -20,6 +21,12 @@ import rtspviewer.core.application.DiscoveredCamera
  * Keystore: tudo acontece só quando a UI pede.
  */
 object AppContainer {
+    /**
+     * Transporte que funcionou por câmera, um para o processo inteiro: abrir
+     * a câmera de novo (ou recriar a tela) começa por ele. Some ao fechar o app.
+     */
+    private val transports = TransportMemory()
+
     /**
      * Ponto de substituição para os testes de UI: trocar antes de abrir a
      * `MainActivity` (e restaurar depois).
@@ -38,6 +45,7 @@ object AppContainer {
             discovery = LazyDiscovery { androidCameraDiscovery(app) },
             engine = engine,
             attachSurface = engine::setSurfaceView,
+            transports = transports,
             version = { versionName(app) },
         )
     }

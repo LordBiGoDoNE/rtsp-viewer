@@ -13,8 +13,9 @@ use crate::auth::{
 use crate::soap::{self, MAX_RESPONSE_BYTES, Reply};
 use crate::xml::Element;
 
-/// Portas ONVIF usuais, na ordem de preferência (2020 é a da TP-Link Tapo).
-pub const DEFAULT_PORTS: [u16; 5] = [80, 2020, 8000, 8080, 8899];
+/// Portas ONVIF usuais, na ordem de preferência (2020 é a da TP-Link Tapo e
+/// 5000, a da Yoosee).
+pub const DEFAULT_PORTS: [u16; 6] = [80, 2020, 5000, 8000, 8080, 8899];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OnvifError {

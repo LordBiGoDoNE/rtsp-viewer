@@ -202,6 +202,32 @@ class ClientSimulatorTest {
     }
 
     @Test
+    fun portasUsuaisIncluemA5000DaYoosee() {
+        assertEquals(listOf(80, 2020, 5000, 8000, 8080, 8899), OnvifConfig.DEFAULT_PORTS)
+        assertEquals(OnvifConfig.DEFAULT_PORTS, OnvifConfig().probePorts)
+    }
+
+    /**
+     * Câmera com ONVIF na porta 5000, como a Yoosee, achada só com o IP e com
+     * as portas padrão. Pulado se a 5000 da máquina já estiver em uso.
+     */
+    @Test
+    fun localizaYooseeNaPorta5000ComAsPortasPadrao() {
+        val livre = runCatching { ServerSocket(5000, 1, InetAddress.getLoopbackAddress()).close() }.isSuccess
+        if (!livre) {
+            println("porta 5000 em uso; teste pulado")
+            return
+        }
+        Simulator(SimConfig(), bindPort = 5000).use { sim ->
+            val inicio = System.nanoTime()
+            val url = OnvifClient(OnvifConfig(), UNRESTRICTED).locate("127.0.0.1", null).url
+            assertEquals(sim.deviceUrl(), url)
+            assertTrue(url.contains(":5000/"), url)
+            assertTrue(System.nanoTime() - inicio < 10_000_000_000L)
+        }
+    }
+
+    @Test
     fun nenhumaPortaResponde() {
         val c = OnvifClient(
             OnvifConfig(probePorts = listOf(closedPort(), closedPort()), probeConnectTimeoutMs = 300, totalTimeoutMs = 2_000),

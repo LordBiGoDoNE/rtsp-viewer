@@ -67,8 +67,8 @@ pub fn view_for(state: &PlayerState) -> Option<(View, String)> {
 
 pub fn info_text(info: &StreamInfo, display_url: &str) -> String {
     format!(
-        "Codec: {}\nResolução: {}x{}\nDecodificação: {}\nEndereço: {}",
-        info.codec, info.width, info.height, info.decode, display_url
+        "Codec: {}\nResolução: {}x{}\nDecodificação: {}\nTransporte: {}\nEndereço: {}",
+        info.codec, info.width, info.height, info.decode, info.transport, display_url
     )
 }
 
@@ -109,7 +109,7 @@ mod tests {
     use std::time::Duration;
 
     use rtsp_viewer_core::application::FieldError;
-    use rtsp_viewer_core::application::ports::{DecodeMode, StreamError};
+    use rtsp_viewer_core::application::ports::{DecodeMode, StreamError, Transport};
 
     use super::*;
 
@@ -144,11 +144,17 @@ mod tests {
             width: 1920,
             height: 1080,
             decode: DecodeMode::Hardware("d3d11va".into()),
+            transport: Transport::Tcp,
         };
         assert_eq!(
             info_text(&info, "rtsp://h/s"),
-            "Codec: h264\nResolução: 1920x1080\nDecodificação: hardware (d3d11va)\nEndereço: rtsp://h/s"
+            "Codec: h264\nResolução: 1920x1080\nDecodificação: hardware (d3d11va)\nTransporte: TCP\nEndereço: rtsp://h/s"
         );
+        let udp = StreamInfo {
+            transport: Transport::Udp,
+            ..info
+        };
+        assert!(info_text(&udp, "rtsp://h/s").contains("\nTransporte: UDP\n"));
     }
 
     #[test]

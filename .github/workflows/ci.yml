@@ -52,15 +52,19 @@ jobs:
       - name: Câmera falsa (MediaMTX + ffmpeg)
         working-directory: .
         run: |
-          docker compose -f test-camera/compose.yaml up -d --wait mediamtx
+          docker compose -f test-camera/compose.yaml up -d --wait mediamtx mediamtx-udp
           docker compose -f test-camera/compose.yaml up -d
           echo "RTSP_TEST_COMPOSE=$PWD/test-camera/compose.yaml" >> "$GITHUB_ENV"
-          # No act o job roda num contêiner; a câmera fica no host.
+          # No act o job roda num contêiner; a câmera fica no host. O RTP por
+          # UDP chega porque o act usa a rede do host do Docker.
           if [ -n "$ACT" ]; then
-            echo "RTSP_TEST_BASE=rtsp://host.docker.internal:8554" >> "$GITHUB_ENV"
+            host=host.docker.internal
           else
-            echo "RTSP_TEST_BASE=rtsp://localhost:8554" >> "$GITHUB_ENV"
+            host=localhost
           fi
+          echo "RTSP_TEST_BASE=rtsp://$host:8554" >> "$GITHUB_ENV"
+          # Câmera só UDP, que imita uma Yoosee (design D5 da compat-yoosee).
+          echo "RTSP_TEST_UDP_BASE=rtsp://$host:8556" >> "$GITHUB_ENV"
 
       - name: Testes (inclusive player contra a câmera falsa)
         run: cargo test --workspace --locked
@@ -219,9 +223,12 @@ jobs:
 
       - name: Câmera falsa (MediaMTX + ffmpeg)
         run: |
-          docker compose -f test-camera/compose.yaml up -d --wait mediamtx
+          docker compose -f test-camera/compose.yaml up -d --wait mediamtx mediamtx-udp
           docker compose -f test-camera/compose.yaml up -d
 
+      # A câmera só UDP entra sem `udpVideo`: o RTP por UDP não atravessa o NAT
+      # do emulador, então aqui se verifica a troca de transporte, não o vídeo
+      # por UDP, que é verificado no celular (design D4 da compat-yoosee).
       - name: Testes instrumentados (emulador API 34)
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -231,7 +238,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           working-directory: android
-          script: ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.rtspBase=rtsp://10.0.2.2:8554
+          script: ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.rtspBase=rtsp://10.0.2.2:8554 -Pandroid.testInstrumentationRunnerArguments.rtspUdpBase=rtsp://10.0.2.2:8556
 
       - name: Logs da câmera falsa
         if: failure()

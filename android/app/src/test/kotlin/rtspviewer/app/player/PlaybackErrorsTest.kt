@@ -15,6 +15,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import rtspviewer.core.application.StreamError
 
 @OptIn(UnstableApi::class)
@@ -104,5 +105,55 @@ class PlaybackErrorsTest {
         assertEquals("hevc", codecName("video/hevc"))
         assertEquals("mjpeg", codecName("video/mjpeg"))
         assertEquals("desconhecido", codecName(null))
+    }
+
+    // Reserva UDP (design D4 da compat-yoosee): mesmos casos do desktop.
+
+    private fun rtsp(msg: String) = erro(PlaybackException.ERROR_CODE_IO_UNSPECIFIED, RtspMediaSource.RtspPlaybackException(msg))
+
+    @Test
+    fun recusaDoTransporteNoSetupTentaUdp() {
+        assertTrue(shouldTryUdp(rtsp("SETUP 461")))
+        assertTrue(shouldTryUdp(rtsp("SETUP 400")))
+        assertTrue(shouldTryUdp(rtsp("SETUP 500")))
+    }
+
+    @Test
+    fun conexaoFechadaPelaCameraTentaUdp() {
+        val fechada = erro(PlaybackException.ERROR_CODE_IO_UNSPECIFIED, RtspMediaSource.RtspPlaybackException(java.io.EOFException()))
+        assertTrue(shouldTryUdp(fechada))
+        val derrubada = erro(PlaybackException.ERROR_CODE_IO_UNSPECIFIED, java.net.SocketException("Connection reset"))
+        assertTrue(shouldTryUdp(derrubada))
+    }
+
+    @Test
+    fun autenticacaoECaminhoInexistenteNaoTentamUdp() {
+        for (msg in listOf("DESCRIBE 401", "SETUP 401", "SETUP 403", "DESCRIBE 404", "SETUP 404")) {
+            assertFalse(shouldTryUdp(rtsp(msg)), msg)
+        }
+    }
+
+    @Test
+    fun erroNoDescribeNaoTentaUdp() {
+        // Só o SETUP depende do transporte.
+        assertFalse(shouldTryUdp(rtsp("DESCRIBE 500")))
+        assertFalse(shouldTryUdp(rtsp("OPTIONS 400")))
+    }
+
+    @Test
+    fun semVideoECodecNaoSuportadoNaoTentamUdp() {
+        assertFalse(shouldTryUdp(erro(PlaybackException.ERROR_CODE_DECODER_INIT_FAILED)))
+        assertFalse(shouldTryUdp(erro(PlaybackException.ERROR_CODE_IO_UNSPECIFIED, IOException("No playable track."))))
+    }
+
+    @Test
+    fun portaFechadaECameraDesligadaNaoTentamUdp() {
+        val recusada = erro(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, java.net.ConnectException("ECONNREFUSED"))
+        assertFalse(shouldTryUdp(recusada))
+        val semRota = erro(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, java.net.NoRouteToHostException())
+        assertFalse(shouldTryUdp(semRota))
+        val prazo = erro(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT, java.net.SocketTimeoutException("connect timed out"))
+        assertFalse(shouldTryUdp(prazo))
+        assertFalse(shouldTryUdp(erro(PlaybackException.ERROR_CODE_TIMEOUT)))
     }
 }

@@ -11,5 +11,7 @@ pub mod soap;
 pub mod xml;
 
 pub use auth::Credentials;
-pub use client::{DeviceService, OnvifClient, OnvifConfig, OnvifError, StreamProfile, StreamSet};
+pub use client::{
+    DEFAULT_PORTS, DeviceService, OnvifClient, OnvifConfig, OnvifError, StreamProfile, StreamSet,
+};
 pub use discovery::{DiscoveredDevice, DiscoveryConfig, DiscoveryError, discover};

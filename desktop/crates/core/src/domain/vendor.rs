@@ -15,16 +15,18 @@ pub enum Vendor {
     Reolink,
     Uniview,
     Axis,
+    Yoosee,
 }
 
 impl Vendor {
-    pub const ALL: [Vendor; 6] = [
+    pub const ALL: [Vendor; 7] = [
         Vendor::Tapo,
         Vendor::Hikvision,
         Vendor::Dahua,
         Vendor::Reolink,
         Vendor::Uniview,
         Vendor::Axis,
+        Vendor::Yoosee,
     ];
 
     pub fn label(self) -> &'static str {
@@ -35,6 +37,7 @@ impl Vendor {
             Vendor::Reolink => "Reolink",
             Vendor::Uniview => "Uniview",
             Vendor::Axis => "Axis",
+            Vendor::Yoosee => "Yoosee",
         }
     }
 
@@ -50,6 +53,7 @@ impl Vendor {
             Vendor::Reolink => ("/h264Preview_01_main", Some("/h264Preview_01_sub")),
             Vendor::Uniview => ("/media/video1", Some("/media/video2")),
             Vendor::Axis => ("/axis-media/media.amp", None),
+            Vendor::Yoosee => ("/onvif1", Some("/onvif2")),
         }
     }
 
@@ -106,5 +110,18 @@ mod tests {
         assert_eq!(m.to_string(), "rtsp://cam.local:554/stream1");
         assert_eq!(s.unwrap().to_string(), "rtsp://cam.local:554/stream2");
         assert!(Vendor::Axis.stream_urls(&addr("h")).1.is_none());
+    }
+
+    #[test]
+    fn yoosee_monta_onvif1_e_onvif2() {
+        let (m, s) = Vendor::Yoosee.stream_urls(&addr("192.168.1.80"));
+        assert_eq!(m.to_string(), "rtsp://192.168.1.80:554/onvif1");
+        assert_eq!(s.unwrap().to_string(), "rtsp://192.168.1.80:554/onvif2");
+    }
+
+    #[test]
+    fn yoosee_e_o_ultimo_da_lista() {
+        assert_eq!(Vendor::ALL.last(), Some(&Vendor::Yoosee));
+        assert_eq!(Vendor::Yoosee.label(), "Yoosee");
     }
 }
