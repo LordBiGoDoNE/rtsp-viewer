@@ -4,7 +4,7 @@ Client leve para câmeras RTSP no Windows, Linux e Android: simples, rápido par
 
 ## Estado
 
-Desktop (Windows e Linux): primeira versão entregue em 2026-11-24 (spec `mvp-desktop-rtsp`). Ela cobre a lista de câmeras e a visualização de uma câmera com tela cheia. Os pacotes saem só como artefatos do CI; nada foi publicado. Em 2026-11-25 entrou a descoberta ONVIF (spec `descoberta-onvif`): busca de câmeras na rede e cadastro só com IP, usuário e senha. Antes de distribuir, falta resolver a issue #7 (avisos de licença). Android: entregue em 2026-11-26 (spec `app-android`), com o mesmo escopo do desktop (lista de câmeras, visualização com tela cheia e descoberta ONVIF). O APK de release é assinado com a chave local do usuário; o CI gera só o APK sem assinatura, e nada foi publicado.
+Desktop (Windows e Linux): primeira versão entregue em 2026-11-24 (spec `mvp-desktop-rtsp`). Ela cobre a lista de câmeras e a visualização de uma câmera com tela cheia. Os pacotes saem só como artefatos do CI; nada foi publicado. Em 2026-11-25 entrou a descoberta ONVIF (spec `descoberta-onvif`): busca de câmeras na rede e cadastro só com IP, usuário e senha. Antes de distribuir, falta resolver a issue #7 (avisos de licença). Android: entregue em 2026-11-26 (spec `app-android`), com o mesmo escopo do desktop (lista de câmeras, visualização com tela cheia e descoberta ONVIF). O APK de release é assinado com a chave local do usuário; o CI gera só o APK sem assinatura, e nada foi publicado. Em 2026-12-01 entrou a compatibilidade com câmeras Yoosee (spec `compat-yoosee`), no desktop e no Android: fabricante Yoosee, porta ONVIF 5000 e reserva UDP para câmeras que não entregam vídeo por TCP.
 
 ## Stack
 
