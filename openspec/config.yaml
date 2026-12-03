@@ -22,7 +22,9 @@ context: |
   Estado entregue: mvp-desktop-rtsp (lista de câmeras e visualização RTSP no
   desktop), descoberta-onvif (busca de câmeras na rede e cadastro só com IP,
   usuário e senha, no desktop; crate onvif, ADR 0005) e app-android (o mesmo
-  escopo no Android, em android/, com núcleo e ONVIF em Kotlin; ADR 0006).
+  escopo no Android, em android/, com núcleo e ONVIF em Kotlin; ADR 0006) e
+  compat-yoosee (fabricante Yoosee, porta ONVIF 5000 e reserva UDP no player,
+  no desktop e no Android; adendos aos ADRs 0002 e 0006).
   Specs vigentes: camera-registry, live-view, design-tokens,
   desktop-distribution, camera-discovery e android-distribution.
   Sequência prevista das próximas specs (ordem decidida pelo usuário em
